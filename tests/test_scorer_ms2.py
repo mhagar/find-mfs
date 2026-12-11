@@ -116,6 +116,20 @@ def test_ion_outside_the_reranker_vocabulary_is_skipped(scorer):
     np.testing.assert_array_equal(res.ms2_loglik(), np.zeros(len(res)))
 
 
+def test_doubly_protonated_is_scored_as_protonated(scorer):
+    """MistNet is z=1 only: [M+2H]2+ gets the [M+H]+ logits of the same formulae."""
+    from find_mfs.ms2.score import as_protonated_mz
+    mz2 = (PRECURSOR + 1.00727646688) / 2           # [M+2H]2+ of the same M
+    assert as_protonated_mz(mz2, 2) == pytest.approx(PRECURSOR, abs=1e-6)
+    z1, z2 = _results(), get_finder("CHNOPS").find_formulae(
+        mass=2 * mz2, charge=2, adduct="H2", error_ppm=2.0
+    )
+    scorer.score(z1, precursor_mz=PRECURSOR, ms2_peaks=PEAKS, ms2_top_n=None)
+    scorer.score(z2, precursor_mz=mz2, ms2_peaks=PEAKS, ms2_top_n=None)
+    logit = lambda res: {c.formula.formula: c.ms2_logit for c in res.candidates}
+    assert logit(z2) == pytest.approx(logit(z1), rel=1e-5)
+
+
 def test_ms2_changes_the_ranking(scorer):
     res = _results(error_ppm=10.0)
     scorer.score(res, precursor_mz=PRECURSOR, ms2_peaks=PEAKS, ms2_top_n=None)

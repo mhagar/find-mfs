@@ -434,6 +434,7 @@ class FormulaScorer:
             return
 
         from ..ms2 import ms2_logits, resolve_ion
+        from ..ms2.score import as_protonated_mz
 
         if precursor_mz is None:
             precursor_mz = results.query_mass
@@ -447,7 +448,8 @@ class FormulaScorer:
         # subformula assignment and the ion one-hot). Candidates whose ion is
         # outside the reranker's fixed positive-mode vocabulary -- including all
         # of negative mode -- are skipped and keep ms2_logit = None.
-        by_ion: dict[str, list] = {}
+        # Keyed by charge too: a +zH ion is scored as [M+H]+ at its [M+H]+ m/z.
+        by_ion: dict[tuple[str, int], list] = {}
         for candidate in selected:
             charge = (
                 candidate.ion_formula.charge
@@ -455,15 +457,18 @@ class FormulaScorer:
             )
             ion = resolve_ion(candidate.adduct, charge)
             if ion is not None:
-                by_ion.setdefault(ion, []).append(candidate)
+                by_ion.setdefault((ion, charge), []).append(candidate)
 
-        for ion, group in by_ion.items():
+        for (ion, charge), group in by_ion.items():
             logits = ms2_logits(
                 self._ms2_model,
                 [c.formula.formula for c in group],
                 ion,
                 ms2_peaks,
-                precursor_mz=precursor_mz,
+                precursor_mz=(
+                    precursor_mz if charge == 1
+                    else as_protonated_mz(precursor_mz, charge)
+                ),
                 instrument=instrument,
                 frag_ppm=frag_ppm,
                 batch_size=batch_size,

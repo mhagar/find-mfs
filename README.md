@@ -5,24 +5,9 @@
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
 
-`find-mfs` is a simple Python package for finding 
-molecular formulae candidates which fit some given mass (+/- an error window).
+`find-mfs` is a Python package for determining molecular formulae in mass spectra.
 It implements Böcker & Lipták's algorithm for efficient formula finding, as used in 
-SIRIUS. 
-
-`find-mfs` also implements other methods 
-for filtering the MF candidate lists:
-- **Octet rule**
-- **Ring/double bond equivalents (RDBE's)**
-- **Predicted isotope envelopes**, generated using Łącki and Startek's algorithm
-  as implemented in `IsoSpecPy`
-- **Bayesian candidate ranking**, scoring formula plausibility using a database (COCONUT pre-bundled)
-
-
-## Motivation:
-I needed to perform mass decomposition and, shockingly, I could not find a Python library for it 
-(despite being a routine process). `find-mfs` is intended to be used by anyone looking to incorporate
-molecular formula finding into their Python project.
+SIRIUS, heuristic rules, isotope envelope modelling, and an ML-based MS2 re-ranker 
 
 ## Installation
 ```commandline
@@ -30,6 +15,10 @@ pip install find-mfs
 ```
 
 ## Example Usage:
+
+**Spectrum queries**
+
+
 
 **Simple queries**
 ```python
@@ -82,6 +71,7 @@ adds up three independent terms:
 log_posterior = chem_logprior     # P(formula): chemical plausibility (a prior)
               + iso_loglik          # P(envelope | formula): isotope match
               + mass_loglik         # P(measured mass | formula): Gaussian mass error
+              + ms2_loglik          # Represents MS2 explainability
 ```
 
 - `chem_logprior` is a Bayesian prior derived from a Gaussian Mixture Model. 

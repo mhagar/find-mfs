@@ -28,7 +28,7 @@ from .scoring import FormulaScorer
 from .spectra.halogen import envelope_is_halogen
 from .spectra.envelopes import SpectrumArray, normalize
 from .spectra.grouping import GroupedSpectrum, NoiseThreshold, group_signals
-from .spectra.ions import IonType, ION_VOCAB, _H
+from .spectra.ions import IonType, ION_VOCAB, _H, ELECTRON_MASS
 from .spectra.network import solve_for_base
 from .utils.formulae import parse_counts
 
@@ -182,7 +182,9 @@ def annotate_precursor(
     # Is the precursor envelope's M+2 too tall to be halogen-free?
     halogen_detected = None
     if halogen_cap is not None and ms1_peaks is not None:
-        halogen_detected = envelope_is_halogen(ms1_peaks, ppm=error_ppm)
+        # The first adduct's charge sets the isotope spacing
+        charge = normalize_adducts(adducts)[0][1]
+        halogen_detected = envelope_is_halogen(ms1_peaks, charge=charge, ppm=error_ppm)
 
     return _rank_formulae(
         precursor_mz,
@@ -247,7 +249,9 @@ def _rank_formulae(
     finder = get_finder(list(max_bounds))
     searches = [
         finder.find_formulae(
-            mass=precursor_mz, charge=charge, adduct=adduct, error_ppm=error_ppm,
+            # find_formulae takes the ion's mass, not its m/z
+            mass=precursor_mz * abs(charge), charge=charge, adduct=adduct,
+            error_ppm=error_ppm,
             max_counts=max_bounds, min_counts=min_bounds,
             **finder_kwargs,
         )
@@ -386,11 +390,9 @@ def annotate_analyte_dia(
         adduct/charge/halogen/M, and ranked candidates.
 
     Note:
-        `find_formulae` does not convert m/z to neutral mass by charge, so a base
-        envelope resolved as multiply-charged or a multimer is decomposed from the
-        resolved M reconstructed as a z=1 [M+H]+-equivalent. A multiply-charged
-        envelope is rescaled onto that m/z axis for the isotope term; a multimer
-        gets no isotope term (its envelope is not the monomer's).
+        A multiply-charged monomer is searched at its own charge, against its own
+        envelope. A multimer is decomposed from the resolved M as [M+H]+, with no
+        isotope term (its envelope is not the monomer's).
     """
     ms1_peaks = normalize(ms1_peaks)
     grouped = group_signals(
@@ -436,32 +438,15 @@ def annotate_analyte_dia(
     # decisive MS2 term -- outrank the true formula (see include_near_ties).
     chosen_ions = sol.near_tie_ions if include_near_ties else [sol.base_ion]
 
-    # Adducts the finder can take against the raw precursor m/z are the z=1
-    # monomer ion types (find_formulae assumes z=1 m/z arithmetic).
-    usable = [
-        (ion.adduct_str, ion.charge)
-        for ion in chosen_ions
-        if ion.n == 1 and ion.charge == 1
-    ]
+    # Monomer ions are searched against the observed m/z, at their own charge
+    usable = [(ion.adduct_str, ion.charge) for ion in chosen_ions if ion.n == 1]
 
-    if usable and sol.base_ion.n == 1 and sol.base_ion.charge == 1:
-        query_mz = used_precursor_mz
-        adducts = usable
-        ms1_for_iso = base_peaks
+    if usable and sol.base_ion.n == 1:
+        query_mz, adducts, ms1_for_iso = used_precursor_mz, usable, base_peaks
     else:
-        # Multiply-charged / multimer base: decompose the resolved M as a z=1
-        # [M+H]+-equivalent (see Note in the docstring).
-        query_mz = sol.M + _H
-        adducts = [("H", 1)]
-        if sol.base_ion.n == 1:
-            # Map the z-charged envelope onto that same [M+H]+ m/z axis:
-            # M0 -> query_mz, isotope spacings x z.
-            z = sol.base_ion.charge
-            ms1_for_iso = base_peaks.copy()
-            ms1_for_iso['mz'] = query_mz + z * (base_peaks['mz'] - grouped.mono_mz(base))
-        else:
-            # A multimer's envelope is not the monomer's: no isotope term.
-            ms1_for_iso = None
+        # Multimer base: decompose the resolved M as [M+H]+; its envelope is not
+        # the monomer's, so no isotope term (see Note in the docstring).
+        query_mz, adducts, ms1_for_iso = sol.M + _H - ELECTRON_MASS, [("H", 1)], None
 
     candidates = _rank_formulae(
         query_mz,

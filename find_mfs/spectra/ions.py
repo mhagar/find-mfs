@@ -25,10 +25,9 @@ with charge captured in `D`, adduct composition in `offset`, and multimer in `n`
 its offset is just `2 * m_H` and `n = 1`; for [2M+H]+, offset is `m_H` and `n = 2`.
 
 `adduct_str` / `charge` are what a candidate is handed to
-`FormulaFinder.find_formulae` as (via `annotate_precursor`). Note the finder does
-not convert m/z to neutral mass by charge, so only `charge == 1` ion types can be
-passed a raw precursor m/z directly; multiply-charged base precursors are handled
-by reconstructing a z=1-equivalent m/z from the resolved M (see `annotate.py`).
+`annotate_precursor` as, against the observed m/z at any charge. A multimer's
+`adduct_str` is the adduct alone (`n` is not part of it): multimers are searched
+from the resolved M as [M+H]+ instead (see `annotate.py`).
 """
 from __future__ import annotations
 
@@ -103,10 +102,10 @@ ION_VOCAB: list[IonType] = [
     IonType("[M+H-H2O]+",  1, _H - _H2O,   1, 0.50, "-OH"),
     IonType("[M+H-NH3]+",  1, _H - _NH3,   1, 0.45, "-NH2"),
     IonType("[M]+",        1, 0.0,         1, 0.20, None),
-    IonType("[M+2H]2+",    1, 2 * _H,      2, 0.40, "H"),
-    IonType("[M+3H]3+",    1, 3 * _H,      3, 0.30, "H"),
+    IonType("[M+2H]2+",    1, 2 * _H,      2, 0.40, "H2"),
+    IonType("[M+3H]3+",    1, 3 * _H,      3, 0.30, "H3"),
     # --- multimers (n=2) --------------------------------------------------------
     IonType("[2M+H]+",     2, _H,          1, 0.40, "H"),
     IonType("[2M+Na]+",    2, _NA,         1, 0.35, "Na"),
-    IonType("[2M+2H]2+",   2, 2 * _H,      2, 0.20, "H"),
+    IonType("[2M+2H]2+",   2, 2 * _H,      2, 0.20, "H2"),
 ]

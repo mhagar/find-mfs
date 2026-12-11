@@ -34,7 +34,7 @@ from find_mfs.spectra import build_spectrum, SpectrumArray
 
 from .assign import assign_spectrum_batch
 from .featurize import Featurizer, score_candidates
-from .tables import ION_TO_ADDUCT
+from .tables import ION_TO_ADDUCT, ION_TO_MASS
 
 # (find-mfs adduct, charge) -> MIST-CF ion string. The reranker's ion one-hot is
 # a fixed 7-ion positive-mode vocabulary, so candidates outside it (notably all
@@ -51,8 +51,18 @@ def resolve_ion(
 
     None means the reranker has no column for this ion and the candidate simply
     gets no MS2 term -- it is not an error.
+
+    A +zH ion ("H2", 2) is scored as the [M+H]+ of the same formula: the
+    reranker is z=1 only (score its precursor at `as_protonated_mz`).
     """
+    if charge > 1 and adduct == f"H{charge}":
+        return "[M+H]+"
     return ADDUCT_TO_ION.get((adduct, charge))
+
+
+def as_protonated_mz(mz: float, charge: int) -> float:
+    """The [M+H]+ m/z of an [M+zH]z+ ion observed at `mz`."""
+    return charge * mz - (charge - 1) * ION_TO_MASS["[M+H]+"]
 
 
 def ms2_logits(

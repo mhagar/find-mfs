@@ -183,3 +183,18 @@ def test_ms2_reranks_toward_true_formula(spectrum):
     assert r_on is not None and r_off is not None
     assert r_on <= r_off, f"MS2 worsened the true formula's rank ({r_off} -> {r_on})"
     assert r_on < 5, f"true formula not near top with MS2 (rank {r_on})"
+
+
+def test_doubly_charged_precursor_is_searched_at_its_charge():
+    """[M+2H]2+ m/z + its own (0.5-spaced) envelope: true formula, exact ppm, iso term."""
+    from find_mfs import get_isotope_envelope
+    ion = Formula("[C33H40N2O9H2]2+")            # reserpine + 2H
+    env = get_isotope_envelope(ion, mz_tolerance=0.01, threshold=0.01)
+    hits = annotate_precursor(
+        float(env[0, 0]), adducts=[("H2", 2)], ms1_peaks=to_spec_arr(env[:, 0], env[:, 1]),
+        max_counts="C40H60N5O12", error_ppm=3.0,
+    )
+    top = hits[0]
+    assert top.formula.formula == "C33H40N2O9" and top.ion_formula.charge == 2
+    assert abs(top.error_ppm) < 0.05
+    assert top.iso_loglik > -1
