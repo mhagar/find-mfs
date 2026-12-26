@@ -110,7 +110,7 @@ results = finder.find_formulae(
 )
 
 # Score with the bundled COCONUT-trained scorer, then rank by posterior
-scorer = FormulaScorer.default()        # no corpus or fitting needed
+scorer = FormulaScorer()        # bundled COCONUT prior; no fitting needed
 scorer.score(
     results,
     ms1_peaks=observed,     # observed isotope envelope / peak list

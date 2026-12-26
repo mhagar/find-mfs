@@ -6,7 +6,9 @@ Bocker & Liptak's "A Fast and Simple Algorithm for the Money Changing Problem"
 with additional chemical validation rules and optional isotope envelope matching.
 """
 
-__version__ = "0.6.0"
+from importlib.metadata import version as _version
+
+__version__ = _version("find-mfs")
 __author__ = "Mostafa Hagar"
 
 # Main API
@@ -19,7 +21,6 @@ from .core.results import FormulaSearchResults
 
 # Lower-level components
 from .core.decomposer import MassDecomposer
-from .core.validator import FormulaValidator
 
 # Isotope envelope simulation
 from .isotopes.envelope import get_isotope_envelope
@@ -38,8 +39,6 @@ from find_mfs.utils.filtering import (
     passes_octet_rule,
     get_rdbe,
 )
-
-# Module-level singleton for convenience function
 
 
 def find_chnops(
@@ -137,7 +136,6 @@ __all__ = [
 
     # Core components
     "MassDecomposer",
-    "FormulaValidator",
 
      # Isotope envelope simulation
     "get_isotope_envelope",

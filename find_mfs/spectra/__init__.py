@@ -10,12 +10,7 @@ from .envelopes import (
 )
 
 # Envelope detection primitives
-from .envelopes import (
-    make_intensity_mask,
-    make_shoulder_mask,
-    find_isotope_envelopes,
-    find_peaks_by_spacing,
-)
+from .envelopes import find_isotope_envelopes, find_peaks_by_spacing
 
 # Charge-aware grouping (struct-of-arrays)
 from .grouping import GroupedSpectrum, NoiseThreshold, group_signals
@@ -27,7 +22,7 @@ from .ions import IonType, ION_VOCAB, deconv_mass
 from .network import Solution, solve_for_base
 
 # Halogen
-from .halogen import detect_halogen_envelopes, envelope_is_halogen
+from .halogen import envelope_is_halogen
 
 # File I/O
 from .utils import MGFSpectrum, read_mgf
@@ -41,8 +36,6 @@ __all__ = [
     "spec_from_pairs",
     "ISOTOPE_SPACING",
     # Envelope detection primitives
-    "make_intensity_mask",
-    "make_shoulder_mask",
     "find_isotope_envelopes",
     "find_peaks_by_spacing",
     # Grouping
@@ -57,7 +50,6 @@ __all__ = [
     "Solution",
     "solve_for_base",
     # Halogen
-    "detect_halogen_envelopes",
     "envelope_is_halogen",
     # File I/O
     "MGFSpectrum",

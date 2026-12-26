@@ -61,7 +61,7 @@ def to_bounds_dict(
 ) -> dict[str, int]:
     """
     Convert constraint strings like "C20H10O5P0" into a dict that can be used
-    as min_counts or max_counts arguments in MassDecomposer.decompose()
+    as min_counts or max_counts arguments in FormulaFinder.find_formulae()
 
     Behaviour:
     - Elements mentioned in the string get their specified counts (i.e. "C20" → C: 20)

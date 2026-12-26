@@ -430,17 +430,6 @@ class FormulaSearchResults:
         Returns:
             New FormulaSearchResults with sorted candidates
         """
-        # if self._backend is not None:
-        #     b = self._backend
-        #     order = np.argsort(np.abs(b._error_da))
-        #     if reverse:
-        #         order = order[::-1]
-        #     new_backend = b._reindex(order)
-        #     return FormulaSearchResults(
-        #         candidates=[], query_mass=self.query_mass,
-        #         query_params=self.query_params, _backend=new_backend,
-        #     )
-
         return FormulaSearchResults(
             candidates=sorted(self.candidates, reverse=reverse),
             query_mass=self.query_mass,

@@ -148,7 +148,7 @@ def annotate_precursor(
             widening element set. May only name Cl and Br.
             By default, is None (disables halogen detection).
         error_ppm: Precursor mass tolerance for decomposition.
-        scorer: A `FormulaScorer`. Defaults to `FormulaScorer.default()`. Attach
+        scorer: A `FormulaScorer`. Defaults to `FormulaScorer()`. Attach
             an MS2 reranker with `.with_ms2(...)` to enable the MS2 term.
         ms1_peaks: Optional SpectrumArray MS1 peak list for the isotope term.
         ms2_peaks: Optional SpectrumArray MS2 peak list for the MS2 term. Requires a

@@ -194,24 +194,24 @@ class TestMassDecomposer:
         """
         water_mass = Formula('H2O').monoisotopic_mass
 
-        results = self.decomposer.decompose(
+        raw, symbols = self.decomposer.decompose_and_score(
             query_mass=water_mass,
             ppm_error=10.0,
             max_results=10
         )
 
         # Should find H2O
-        assert len(results) > 0
-        assert any(
-            'H2O' in formula.formula for formula in results
-        )
+        found = [dict(zip(symbols, row)) for row in raw['counts'].tolist()]
+        assert {'H': 2, 'O': 1} in [
+            {s: c for s, c in f.items() if c} for f in found
+        ]
 
     def test_element_constraints(self):
         """
         Test that element count constraints work
         """
-        results = self.decomposer.decompose(
-            query_mass=100.0,
+        raw, symbols = self.decomposer.decompose_and_score(
+            query_mass=Formula('C8H16O2').monoisotopic_mass,
             ppm_error=10.0,
             min_counts={"C": 5},    # At least 5 carbons
             max_counts={            # Upper limits
@@ -222,12 +222,12 @@ class TestMassDecomposer:
         )
 
         # Check that all results respect constraints
-        for formula in results:
-            composition = dict(formula.composition())
-            assert composition.get('C', [0])[0] >= 5  # At least 5 carbons
-            assert composition.get('C', [0])[0] <= 10 # At most 10 carbons
-            assert composition.get('H', [0])[0] <= 20 # At most 10 hydrogens
-            assert composition.get('O', [0])[0] <= 5  # At most 5 oxygens
+        assert len(raw['counts']) > 0
+        for row in raw['counts'].tolist():
+            counts = dict(zip(symbols, row))
+            assert 5 <= counts['C'] <= 10
+            assert counts['H'] <= 20
+            assert counts['O'] <= 5
 
     def test_rdbe_filtering(self):
         """
@@ -314,16 +314,13 @@ class TestMassDecomposer:
         """
         Test handling when no valid formulae exist
         """
-        results = self.decomposer.decompose(
+        raw, _ = self.decomposer.decompose_and_score(
             query_mass=1.0,  # Too small for any reasonable formula
             ppm_error=1.0,
             min_counts={"C": 1, "H": 1, "O": 1}
         )
-        print(
-            f"results: {results}"
-        )
 
-        assert len(results) == 0
+        assert len(raw['counts']) == 0
 
     def test_error_sorting(self):
         """

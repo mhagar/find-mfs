@@ -23,31 +23,6 @@ HALOGEN_M2_OFFSET = (CL_M2_OFFSET + BR_M2_OFFSET) / 2
 DEFAULT_MIN_M2_EXCESS = 0.2
 
 
-def detect_halogen_envelopes(
-    spec_arr: SpectrumArray,
-    envelope_labels: NDArray[np.intp],
-    charge: int = 1,
-    tol: float = 0.02,
-    ppm: float = 0.0,
-    min_m2_excess: float = DEFAULT_MIN_M2_EXCESS,
-) -> NDArray[np.bool_]:
-    """
-    Flag each labelled isotope envelope as Cl/Br-containing or not.
-    See `envelope_is_halogen` for the criteria.
-
-    Returns bool array of shape (n_envelopes,). True = halogenated.
-    """
-    n_envelopes = int(envelope_labels.max()) + 1 if len(envelope_labels) > 0 else 0
-    flags = np.zeros(n_envelopes, dtype=bool)
-
-    for eid in range(n_envelopes):
-        peaks = spec_arr[envelope_labels == eid]
-        flags[eid] = envelope_is_halogen(
-            peaks, charge=charge, tol=tol, ppm=ppm, min_m2_excess=min_m2_excess,
-        )
-    return flags
-
-
 def expected_nonhalogen_m2(
         m1_m0: float
 ) -> float:

@@ -380,7 +380,16 @@ def save(
         params: GmmParams,
 ) -> None:
     """
-    Save fitted per-class GMM parameters to a JSON file
+    Save fitted per-class GMM parameters to a JSON file (layout: see `to_dict`)
+    """
+    Path(path).write_text(json.dumps(to_dict(params)))
+
+
+def to_dict(
+        params: GmmParams,
+) -> dict:
+    """
+    Fitted per-class GMM parameters as a plain dict, the inverse of `from_dict`.
 
     Layout: one block per composition class:
         {
@@ -388,8 +397,7 @@ def save(
             "halogen": {...}
         }
     """
-    path = Path(path)
-    data: dict[str, dict | None] = {}
+    data: dict[str, dict] = {}
     for cls in CLASSES:
         gmm, tau, scale = params[cls]
         data[cls] = {
@@ -400,10 +408,7 @@ def save(
             'tau': tau,
             'scale': scale,
         }
-
-    path.write_text(
-        json.dumps(data)
-    )
+    return data
 
 
 def load(
@@ -483,61 +488,6 @@ def corpus_hash(
         h.update(s.encode())
     return h.hexdigest()[:16]
 
-
-def soft_gate(
-        raw: float,
-        tau: float,
-        strength: float,
-        softness: float,
-) -> float:
-    """
-    Smooth one-sided plausibility penalty,
-     anchored at the floor `tau`
-
-    Returns ~0 for a plausible formula (raw >> tau) and a negative penalty that
-    grows with implausibility (raw << tau), floored at `_LOG_FLOOR`:
-
-        penalty = -strength * softness * softplus(-(raw - tau) / softness)
-
-    which is a softplus ramp of width ~`softness` (in nats of log-density) around
-    tau with asymptotic slope `strength`.
-
-    As `softness -> 0` this collapses to the hard hinge
-    `strength * min(raw - tau, 0)`.
-
-    Because this is applied at scoring time, the strength and softness
-     params can be tuned without retraining GMM
-    """
-    d = raw - tau
-    if softness <= 0.0:
-        penalty = strength * min(d, 0.0)
-    else:
-        # softplus(x) = max(x, 0) + log1p(exp(-|x|)), numerically stable.
-        x = -d / softness
-        softplus = max(x, 0.0) + math.log1p(math.exp(-abs(x)))
-        penalty = -strength * softness * softplus
-    return max(penalty, _LOG_FLOOR)
-
-
-def soft_gate_array(
-        raw: np.ndarray,
-        tau: float,
-        strength: float,
-        softness: float,
-) -> np.ndarray:
-    """
-    Vectorized version of `soft_gate()`
-     Must stay numerically identical to it -- `tests/test_prior.py`
-     pins the two against each other.
-    """
-    d = np.asarray(raw, dtype=np.float64) - tau
-    if softness <= 0.0:
-        penalty = strength * np.minimum(d, 0.0)
-    else:
-        x = -d / softness
-        softplus = np.maximum(x, 0.0) + np.log1p(np.exp(-np.abs(x)))
-        penalty = -strength * softness * softplus
-    return np.maximum(penalty, _LOG_FLOOR)
 
 #### UTILS / HELPERS ####
 def _select_gmm_class(

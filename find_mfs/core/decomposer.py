@@ -9,7 +9,9 @@ import numpy as np
 from molmass import Formula
 from molmass.elements import ELEMENTS, ELECTRON
 
-from .algorithms import _gcd, _decompose_mass_range
+from math import gcd as _gcd
+
+from ._algorithms import decompose_and_score as _cython_decompose_and_score
 
 if TYPE_CHECKING:
     from molmass import Isotope
@@ -326,157 +328,6 @@ class MassDecomposer:
         )
 
 
-    # *** MASS DECOMPOSITION USING ERT***
-    def decompose_to_counts(
-        self,
-        query_mass: float,
-        charge: int = 0,
-        ppm_error: Optional[float] = 0.0,
-        mz_error: Optional[float] = 0.0,
-        min_counts: Optional[dict[str, int]] = None,
-        max_counts: Optional[dict[str, int]] = None,
-        max_results: int = 10000,
-        rdbe_coeffs: Optional[np.ndarray] = None,
-        rdbe_min: float = -np.inf,
-        rdbe_max: float = np.inf,
-        check_octet: bool = False,
-        charge_parity_even: Optional[bool] = None,
-        iso_m1_coeffs: Optional[np.ndarray] = None,
-        iso_m2_direct_coeffs: Optional[np.ndarray] = None,
-        obs_m1_ratio: float = 0.0,
-        obs_m2_ratio: float = 0.0,
-        iso_tol_rel: float = 0.3,
-        iso_tol_abs: float = 0.02,
-    ) -> tuple[np.ndarray, list[str]]:
-        """
-        Decompose a mass into element count vectors using the Cython
-        decomposition kernel.
-
-        Returns raw count arrays instead of Formula objects, enabling
-        count-based pre-filtering (RDBE, octet) before expensive Formula
-        construction.
-
-        Args:
-            query_mass: Target mass to decompose
-            charge: Charge state of the ion (default: 0)
-            ppm_error: Error tolerance in ppm (default: 0.0)
-            mz_error: Error tolerance in daltons (default: 0.0)
-            min_counts: Minimum count for each element (default: None)
-            max_counts: Maximum count for each element (default: None)
-            max_results: Maximum number of candidates (default: 10000)
-            rdbe_coeffs: RDBE coefficients per element for in-kernel filtering.
-                When not None, enables RDBE/octet filtering inside the
-                decomposition loop (default: None)
-            rdbe_min: Minimum RDBE value (default: -inf)
-            rdbe_max: Maximum RDBE value (default: +inf)
-            check_octet: Whether to apply octet rule check (default: False)
-            charge_parity_even: Override for charge parity used in octet
-                check. When None (default), derived from ``charge``.
-                Pass explicitly when the decomposed species has a different
-                charge than the ion (e.g. neutral core molecule with a
-                charged adduct).
-
-        Returns:
-            Tuple of (counts_2d, element_symbols):
-            - counts_2d: 2D int32 array of shape (N, num_elements)
-            - element_symbols: list of element symbol strings
-        """
-        max_counts, min_counts = self._populate_counts_based_on_user_input(
-            max_counts,
-            min_counts,
-        )
-
-        bounds, min_values = self._get_possible_element_count_bounds(
-            max_counts,
-            min_counts,
-        )
-
-        adjusted_mass = query_mass + (ELECTRON.mass * charge)
-
-        original_min_mass, original_max_mass = self._populate_mass_range_based_on_user_input(
-            mass=adjusted_mass,
-            ppm_error=ppm_error,
-            mz_error=mz_error,
-        )
-
-        min_mass, max_mass = self._populate_mass_range_based_on_user_input(
-            mass=adjusted_mass,
-            ppm_error=ppm_error,
-            mz_error=mz_error,
-            min_counts=min_counts,
-        )
-
-        # Tighten bounds using mass
-        if max_mass > 0:
-            for i, element in enumerate(self.elements):
-                mass_bound = math.floor(max_mass / element.mass)
-                bounds[i] = min(bounds[i], float(mass_bound))
-
-        min_int, max_int = self._get_mass_range_as_integers(
-            min_mass=max(0.0, min_mass),
-            max_mass=max(0.0, max_mass),
-        )
-
-        # Account for charge
-        charge_mass_offset: float = ELECTRON.mass * charge
-        if charge_parity_even is None:
-            charge_parity_even = abs(charge) % 2 == 0
-
-        # Use pre-cached numpy arrays
-        integer_masses = self.integer_masses
-        real_masses = self.real_masses
-        bounds_arr = np.array(bounds, dtype=np.float64)
-        min_values_arr = np.array(min_values, dtype=np.int64)
-
-        # Prepare RDBE filter parameters
-        do_rdbe_filter = rdbe_coeffs is not None
-        if rdbe_coeffs is None:
-            rdbe_coeffs_arr = np.zeros(len(self.elements), dtype=np.float64)
-        else:
-            rdbe_coeffs_arr = np.ascontiguousarray(rdbe_coeffs, dtype=np.float64)
-
-        # Prepare isotope pre-filter parameters.
-        # When iso_m1_coeffs is None, we pass np.zeros(n_elem) so that the
-        # fused inner loop can unconditionally accumulate approx_m1
-        # without a per-iteration branch.
-        do_iso_filter = iso_m1_coeffs is not None
-        n_elem = len(self.elements)
-        if iso_m1_coeffs is None:
-            iso_m1_arr = np.zeros(n_elem, dtype=np.float64)
-            iso_m2_arr = np.zeros(n_elem, dtype=np.float64)
-        else:
-            iso_m1_arr = np.ascontiguousarray(iso_m1_coeffs, dtype=np.float64)
-            iso_m2_arr = np.ascontiguousarray(iso_m2_direct_coeffs, dtype=np.float64)
-
-        counts = _decompose_mass_range(
-            self.ERT,
-            integer_masses,
-            real_masses,
-            bounds_arr,
-            min_values_arr,
-            min_int,
-            max_int,
-            original_min_mass,
-            original_max_mass,
-            charge_mass_offset,
-            max_results,
-            rdbe_coeffs_arr,
-            rdbe_min,
-            rdbe_max,
-            check_octet,
-            charge_parity_even,
-            do_rdbe_filter,
-            do_iso_filter,
-            iso_m1_arr,
-            iso_m2_arr,
-            obs_m1_ratio,
-            obs_m2_ratio,
-            iso_tol_rel,
-            iso_tol_abs,
-        )
-
-        return counts, list(self.element_symbols)
-
     def decompose_and_score(
         self,
         query_mass: float,
@@ -516,8 +367,6 @@ class MassDecomposer:
             - error_da: float64[N]
             - rdbe: float64[N] or None
         """
-        from .algorithms import decompose_and_score as _cython_decompose_and_score
-
         max_counts, min_counts = self._populate_counts_based_on_user_input(
             max_counts, min_counts,
         )
@@ -606,65 +455,6 @@ class MassDecomposer:
         )
 
         return raw, list(self.element_symbols)
-
-    def decompose(
-        self,
-        query_mass: float,
-        charge: int = 0,
-        ppm_error: Optional[float] = 0.0,
-        mz_error: Optional[float] = 0.0,
-        min_counts: Optional[dict[str, int]] = None,
-        max_counts: Optional[dict[str, int]] = None,
-        max_results: int = 10000,
-    ) -> list[Formula]:
-        """
-        Decompose a mass into possible element combinations within some
-        error window.
-
-        This method performs pure mass decomposition using the Bocker-Liptak
-        algorithm. It does NOT apply any chemical validation
-        or filtering - use FormulaFinder for that.
-
-        Args:
-            query_mass: Target mass to decompose
-            charge: Charge state of the ion
-             Default: 0
-            ppm_error: Error tolerance in parts per million
-             Default: 0.0
-            mz_error: Error tolerance in daltons
-             Default: 0.0
-            min_counts: Minimum count for each element
-             (or None for no minimum)
-             Default: None
-            max_counts: Maximum count for each element
-             (or None for no limit)
-             Default: None
-            max_results: Maximum number of candidates to generate
-             Default: 10000
-
-        Returns:
-            List of Formula objects representing possible elemental compositions
-        """
-        counts, symbols = self.decompose_to_counts(
-            query_mass=query_mass,
-            charge=charge,
-            ppm_error=ppm_error,
-            mz_error=mz_error,
-            min_counts=min_counts,
-            max_counts=max_counts,
-            max_results=max_results,
-        )
-
-        results: list[Formula] = []
-        for idx in range(len(counts)):
-            row = counts[idx]
-            formula_str = ''.join(
-                f"{s}{c}" for s, c in zip(symbols, row) if c > 0
-            )
-            formula_str = _append_charge(formula_str, charge)
-            results.append(Formula(formula_str))
-
-        return results
 
     def _populate_mass_range_based_on_user_input(
         self,
@@ -805,24 +595,3 @@ def get_element_most_abundant_mass(
 
     )
     return isotopes[0].mass
-
-def _append_charge(
-    formula_str: str,
-    charge: int,
-) -> str:
-    """
-    Given a formula string, returns a version with
-    "+" or "-" appended X times, where X is `charge`
-
-    i.e. 'C6H14O6', charge = 2, yields: 'C6H14O6++'
-    """
-    if charge == 0:
-        return formula_str
-
-    sign = "+" if charge > 0 else "-"
-
-    output = formula_str
-    for _ in range(abs(charge)):
-        output = output + sign
-
-    return output

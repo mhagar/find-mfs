@@ -9,7 +9,7 @@ Gate floor:    tau = 0.5th-percentile of each class's training log-densities
 Feature order: see find_mfs.scoring.scorer (H/C, O/C, N, S, P, Cl, Br, I,
                RDBE, RDBE/C, n_heteroatom_types)
 
-Regenerate with scripts/generate_default_gmm.py. Loaded via FormulaScorer.default().
+Regenerate with scripts/generate_default_gmm.py. Loaded by FormulaScorer().
 """
 DEFAULT_GMM_PARAMS = {
  "halofree": {

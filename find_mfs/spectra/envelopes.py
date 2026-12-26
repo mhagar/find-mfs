@@ -130,51 +130,6 @@ def spec_from_pairs(
     return build_spectrum(peaks[:, 0], peaks[:, 1], **kwargs)
 
 
-def trim_envelope_left(peaks: SpectrumArray) -> SpectrumArray:
-    """
-    Trim peaks below the base (tallest) peak in an envelope.
-
-    Discards any peaks with m/z lower than the most intense peak,
-    which removes minor in-source fragment signals (e.g. -H2 losses)
-    that get incorrectly grouped into the envelope.
-
-    TODO: This assumes monoisotopic = base peak, which fails for
-    high-MW compounds (>~1000 Da) where M+1 or M+2 can be tallest.
-    """
-    if len(peaks) == 0:
-        return peaks
-    order = np.argsort(peaks['mz'])
-    sorted_peaks = peaks[order]
-    base_idx = np.argmax(sorted_peaks['intsy'])
-    return sorted_peaks[base_idx:]
-
-
-def make_intensity_mask(
-    spec_arr: SpectrumArray,
-    min_intensity: float,
-) -> NDArray[np.bool_]:
-    """
-    True for peaks at or above min_intensity
-    """
-    return spec_arr['intsy'] >= min_intensity
-
-
-def make_shoulder_mask(
-    spec_arr: SpectrumArray,
-    tol: float,
-) -> NDArray[np.bool_]:
-    """
-    True for peaks that are not a shoulder of a taller neighbour.
-    A peak is a shoulder if another peak within tol Da has higher intensity.
-    """
-    mz = spec_arr['mz']
-    intsy = spec_arr['intsy']
-    close = np.abs(mz[:, None] - mz[None, :]) <= tol  # (n, n)
-    np.fill_diagonal(close, False)
-    has_taller_neighbour = np.any(close & (intsy[None, :] > intsy[:, None]), axis=1)
-    return ~has_taller_neighbour
-
-
 # -- Isotope envelope detection ------------------------------------------------
 
 ISOTOPE_SPACING = 1.0033548  # Da (neutron mass)
@@ -241,20 +196,3 @@ def find_isotope_envelopes(
         envelope_id += 1
 
     return envelope_labels
-
-
-# -- Envelope statistics -------------------------------------------------------
-
-def _envelope_stats(
-    spec_arr: SpectrumArray,
-    envelope_labels: NDArray[np.intp],
-    n_envelopes: int,
-) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
-    """Return (mono_mz, max_intsy) arrays, one entry per envelope."""
-    mono_mz = np.zeros(n_envelopes)
-    max_intsy = np.zeros(n_envelopes)
-    for eid in range(n_envelopes):
-        peaks = spec_arr[envelope_labels == eid]
-        mono_mz[eid] = peaks['mz'].min()
-        max_intsy[eid] = peaks['intsy'].max()
-    return mono_mz, max_intsy

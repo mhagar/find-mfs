@@ -16,7 +16,6 @@ from molmass.elements import ELECTRON
 
 from .decomposer import MassDecomposer
 from .light_formula import LightFormula
-from .validator import FormulaValidator
 from ..utils.filtering import BOND_ELECTRONS
 from ..utils.formulae import to_bounds_dict
 from ..isotopes.ratios import get_m1_ratio, get_m2_direct
@@ -138,7 +137,6 @@ class FormulaFinder:
             elements=elements,
             use_precalculated=use_precalculated,
         )
-        self.validator = FormulaValidator()
 
         # Cache per-element-set constants reused on every query.
         self._symbols: list[str] = list(self.decomposer.element_symbols)
@@ -372,7 +370,7 @@ class FormulaFinder:
             >>>     ]
             >>> )
             >>> results = finder.find_formulae(mass=180.063, error_ppm=5.0)
-            >>> FormulaScorer.default().score(
+            >>> FormulaScorer().score(
             >>>     results,
             >>>     ms1_peaks=observed,
             >>>     precursor_mz=180.063,
