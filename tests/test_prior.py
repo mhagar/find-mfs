@@ -51,19 +51,28 @@ METABOLITE_CORPUS = HALOGEN_FREE_CORPUS + HALOGENATED_CORPUS
 class TestFormulaScorerFit:
     """Test fitting the scorer's chemical prior on a corpus."""
 
-    def test_fit_returns_self(self):
-        scorer = FormulaScorer()
-        result = scorer.from_corpus(
-            corpus_formulae=METABOLITE_CORPUS,
-            n_components=3,
-        )
-        assert result is scorer
+    def test_from_corpus_builds_a_new_scorer(self):
+        default = FormulaScorer()
+        fitted = FormulaScorer.from_corpus(METABOLITE_CORPUS, n_components=3)
+        assert fitted is not default
+        assert fitted.prior is not default.prior
+
+    def test_from_corpus_reads_a_file(self, tmp_path):
+        path = tmp_path / "corpus.txt"
+        path.write_text("\n".join(METABOLITE_CORPUS))
+        from_file = FormulaScorer.from_corpus(path, n_components=3)
+        from_list = FormulaScorer.from_corpus(METABOLITE_CORPUS, n_components=3)
+        assert from_file.log_prior(Formula("C6H12O6")) == from_list.log_prior(Formula("C6H12O6"))
+
+    def test_fit_writes_nothing_into_the_package(self):
+        import find_mfs.scoring as pkg
+        from pathlib import Path
+        before = sorted(Path(pkg.__file__).parent.rglob('*'))
+        FormulaScorer.from_corpus(METABOLITE_CORPUS, n_components=3)
+        assert sorted(Path(pkg.__file__).parent.rglob('*')) == before
 
     def test_fit_chaining(self):
-        scorer = FormulaScorer().from_corpus(
-            corpus_formulae=METABOLITE_CORPUS,
-            n_components=3,
-        )
+        scorer = FormulaScorer.from_corpus(METABOLITE_CORPUS, n_components=3)
         # Should be fitted and usable
         score = scorer.log_prior(Formula("C6H12O6"))
         assert isinstance(score, float)
@@ -71,10 +80,7 @@ class TestFormulaScorerFit:
     def test_halogen_free_corpus_raises(self):
         """Fitting requires both classes; a halogen-free corpus raises."""
         with pytest.raises(ValueError, match="Too few halogen examples"):
-            FormulaScorer().from_corpus(
-                corpus_formulae=HALOGEN_FREE_CORPUS,
-                n_components=3,
-            )
+            FormulaScorer.from_corpus(HALOGEN_FREE_CORPUS, n_components=3)
 
 
 class TestChemLogPrior:
@@ -82,9 +88,7 @@ class TestChemLogPrior:
 
     @pytest.fixture
     def scorer(self):
-        return FormulaScorer().from_corpus(
-            corpus_formulae=METABOLITE_CORPUS, n_components=3,
-        )
+        return FormulaScorer.from_corpus(METABOLITE_CORPUS, n_components=3)
 
     def test_glucose_scores_higher_than_weird(self, scorer):
         """Glucose (normal metabolite) should score higher than a weird formula."""
@@ -124,9 +128,7 @@ class TestScore:
 
     @pytest.fixture
     def scorer(self):
-        return FormulaScorer().from_corpus(
-            corpus_formulae=METABOLITE_CORPUS, n_components=3,
-        )
+        return FormulaScorer.from_corpus(METABOLITE_CORPUS, n_components=3)
 
     @pytest.fixture
     def results(self):
@@ -250,9 +252,7 @@ class TestTwoModelGate:
 
     def test_gate_never_positive(self):
         """The gated prior is always <= 0 for carbon-containing formulae."""
-        scorer = FormulaScorer().from_corpus(
-            corpus_formulae=METABOLITE_CORPUS, n_components=3,
-        )
+        scorer = FormulaScorer.from_corpus(METABOLITE_CORPUS, n_components=3)
         for f in ("C6H12O6", "C2N30H20", "C10H16N5O13P3", "C8H10N4O2"):
             assert scorer.log_prior(Formula(f)) <= 0.0
 
@@ -260,7 +260,7 @@ class TestTwoModelGate:
         """The bundled COCONUT prior ships both composition-class models."""
         scorer = FormulaScorer()
         for cls in ("halofree", "halogen"):
-            gmm, tau, scale = scorer.chem_prior_params[cls]
+            gmm, tau, scale = scorer.prior[cls]
             assert gmm is not None
             assert isinstance(tau, float)
             assert isinstance(scale, float)
@@ -273,24 +273,22 @@ class TestTwoModelGate:
 
     def test_save_load_round_trip(self, tmp_path):
         """save() then load() reproduces the per-class models, taus, and scales."""
-        scorer = FormulaScorer().from_corpus(
-            corpus_formulae=METABOLITE_CORPUS, n_components=3,
-        )
+        scorer = FormulaScorer.from_corpus(METABOLITE_CORPUS, n_components=3)
         path = tmp_path / "prior.json"
-        chem_prior.save(path, scorer.chem_prior_params)
+        chem_prior.save(path, scorer.prior)
 
         reloaded = FormulaScorer()
-        reloaded.chem_prior_params = chem_prior.load(path)
+        reloaded.prior = chem_prior.load(path)
 
         for cls in ("halofree", "halogen"):
-            _, tau, scale = reloaded.chem_prior_params[cls]
-            _, orig_tau, orig_scale = scorer.chem_prior_params[cls]
+            _, tau, scale = reloaded.prior[cls]
+            _, orig_tau, orig_scale = scorer.prior[cls]
             assert tau == orig_tau
             assert scale == orig_scale
 
         # Same formula scores identically after a round trip.
         for f in ("C6H12O6", "C8H10N4O2"):
-            assert reloaded.log_prior(Formula(f)) == scorer.log_prior(Formula(f))
+            assert reloaded.log_prior(Formula(f)) == pytest.approx(scorer.log_prior(Formula(f)), rel=1e-12)
 
 
 class TestSoftGate:

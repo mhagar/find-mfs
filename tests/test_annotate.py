@@ -24,7 +24,7 @@ from find_mfs import AnnotateCtx, DEFAULT_IONS, FormulaScorer, Ion, annotate
 from find_mfs.annotate import resolve_search_bounds
 from find_mfs.spectra import read_mgf, to_spec_arr
 from find_mfs.spectra.envelopes import SpectrumArray
-from find_mfs.ms2.net import bundled_npz_path
+from find_mfs.ms2.net import MistNetNumpy, bundled_npz_path
 
 DATA = Path(__file__).parent / "data" / "thiamphenicol.mgf"
 INF = float("inf")
@@ -215,7 +215,7 @@ def test_ms2_reranks_toward_true_formula(spectrum):
         ion="[M+H]+", max_counts="C*H*N*O*P*S*F*Cl*Br*I*", ppm=5.0,
         ms1=_crop(spectrum, 355.5, 361.0),
         ms2=_crop(spectrum, 50.0, 355.0),
-        scorer=FormulaScorer().with_ms2(ARTIFACT),
+        scorer=FormulaScorer(ms2_model=MistNetNumpy.from_npz(ARTIFACT)),
     )
     on = annotate(precursor_mz=MH_PRECURSOR, ms2_weight=5.0, **common).candidates
     off = annotate(precursor_mz=MH_PRECURSOR, ms2_weight=0.0, **common).candidates

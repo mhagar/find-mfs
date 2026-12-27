@@ -9,7 +9,8 @@ the wiring: attachment, the top-N cascade, and the ways the term can be absent.
 import numpy as np
 import pytest
 
-from find_mfs import FormulaScorer, get_finder
+from find_mfs import FormulaScorer, Ion, get_finder
+from find_mfs.ms2 import MistNetNumpy
 from find_mfs.ms2.net import bundled_npz_path
 from find_mfs.spectra import spec_from_pairs
 
@@ -32,22 +33,39 @@ def _results(ion="[M+H]+", ppm=2.0):
 
 @pytest.fixture(scope="module")
 def scorer():
-    return FormulaScorer().with_ms2(ARTIFACT)
+    return FormulaScorer(ms2_model=MistNetNumpy.from_npz(ARTIFACT))
 
 
-def test_with_ms2_accepts_a_path_and_a_model(scorer):
-    from find_mfs.ms2 import MistNetNumpy
-
+def test_ms2_model_is_a_constructor_argument(scorer):
     assert scorer.has_ms2
     assert not FormulaScorer().has_ms2
-    # an already-loaded model is accepted unchanged
-    model = MistNetNumpy.from_npz(ARTIFACT)
-    assert FormulaScorer().with_ms2(model)._ms2_model is model
+    with pytest.raises(TypeError, match="logits"):
+        FormulaScorer(ms2_model=object())
+
+
+def test_any_object_with_logits_is_an_ms2_model():
+    """The contract: one call per ion, count arrays in, one logit (or NaN) per row out."""
+    calls = []
+
+    class Stub:
+        def logits(self, counts, symbols, ion, ms2_peaks, *, precursor_mz,
+                   instrument, frag_ppm, batch_size):
+            calls.append((counts.shape, tuple(symbols), ion))
+            return counts[:, symbols.index('C')].astype(float)   # more carbon = better
+
+    res = _results("[M+H]+", ppm=10.0)
+    FormulaScorer(ms2_model=Stub()).score(
+        res, precursor_mz=PRECURSOR, ms2_peaks=PEAKS, ms2_top_n=None,
+    )
+    assert len(calls) == 1 and calls[0][2] == Ion("[M+H]+")
+    assert calls[0][0] == res.counts.shape
+    c = res.counts[:, res.symbols.index('C')]
+    np.testing.assert_array_equal(res.scores['ms2_logit'], c)
 
 
 def test_ms2_peaks_without_a_model_is_an_error():
     res = _results()
-    with pytest.raises(ValueError, match="no MistNet is attached"):
+    with pytest.raises(ValueError, match="no MS2 model"):
         FormulaScorer().score(
             res, precursor_mz=PRECURSOR, ms2_peaks=PEAKS
         )

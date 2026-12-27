@@ -37,12 +37,11 @@ Two refinements make the prior behave as a *gate* rather than a ranker:
 from __future__ import annotations
 
 from pathlib import Path
-from typing import TYPE_CHECKING, Iterable, Optional
+from typing import TYPE_CHECKING, Iterable
 
 import numpy as np
 
 from . import chem_prior
-from ..isotopes.envelope import get_isotope_envelope
 from ._coconut_gmm import DEFAULT_GMM_PARAMS
 from .likelihoods import isotope_loglik, mass_loglik
 
@@ -83,95 +82,59 @@ class FormulaScorer:
         >>> ranked = results.sort_by_posterior()
 
         >>> # Or fit your own corpus
-        >>> scorer = FormulaScorer().from_corpus(corpus_path="molecular_formulae.txt")
+        >>> scorer = FormulaScorer.from_corpus("molecular_formulae.txt")
+
+        >>> # With an MS2 model (here the bundled MistNet)
+        >>> from find_mfs.ms2 import MistNetNumpy
+        >>> scorer = FormulaScorer(ms2_model=MistNetNumpy.default())
+
+    ## The MS2 model contract
+
+    Any object with this method can be an `ms2_model`:
+
+        logits(counts, symbols, ion, ms2_peaks, *, precursor_mz, instrument,
+               frag_ppm, batch_size) -> np.ndarray
+
+    `counts` is an (N, E) int array of neutral candidate formulae, columns named
+    by `symbols`; every row shares `ion` (an `Ion`), observed at `precursor_mz`.
+    Return one unnormalized logit per row, NaN for rows the model cannot score
+    (e.g. an ion outside its vocabulary). The scorer softmax-normalizes over the
+    candidate set at ranking time (`FormulaSearchResults.ms2_loglik`).
     """
 
-    def __init__(self):
-        # chem_prior GMMs
-        self.chem_prior_params: chem_prior.GmmParams = chem_prior.from_dict(
-            DEFAULT_GMM_PARAMS
-        )
-
-        # MS2 reranker, attached via with_ms2()
-        self._ms2_model = None
-
-    def with_ms2(
-        self,
-        model=None,
-    ) -> 'FormulaScorer':
+    def __init__(self, prior: chem_prior.GmmParams | None = None, ms2_model=None):
         """
-        Attach an MS2 reranker so `score()` can populate `ms2_logit`.
-
         Args:
-            model: a `find_mfs.ms2.MistNetNumpy`, or a path to a `.npz`
-                artifact exported by mist-fmfs.
-                Omit (or pass `None`) to use the reranker weights
-                 bundled with find-mfs.
-
-        Returns:
-            self, for chaining.
-
-        Example:
-            >>> scorer = FormulaScorer().with_ms2()          # bundled weights
-            >>> scorer = FormulaScorer().with_ms2("mistnet.npz")  # custom npz
-            >>> scorer.score(results, ms2_peaks=peaks, precursor_mz=515.32)
-            >>> ranked = results.sort_by_posterior()
+            prior: Chemical-prior GMM parameters (from `chem_prior.fit` /
+                `chem_prior.load`). Default: the bundled COCONUT prior.
+            ms2_model: An MS2 model (see "The MS2 model contract"), or None for
+                no MS2 term.
         """
-        # Imported lazily: find_mfs.ms2 imports back into find_mfs, so a
-        # module-level import here would cycle through find_mfs/__init__.
-        from ..ms2.net import MistNetNumpy
+        if ms2_model is not None and not callable(getattr(ms2_model, 'logits', None)):
+            raise TypeError(f"ms2_model must have a logits() method, got {type(ms2_model).__name__}")
+        self.prior = prior if prior is not None else chem_prior.from_dict(DEFAULT_GMM_PARAMS)
+        self.ms2_model = ms2_model
 
-        if model is None:
-            self._ms2_model = MistNetNumpy.default()
-        elif isinstance(model, MistNetNumpy):
-            self._ms2_model = model
-        else:
-            self._ms2_model = MistNetNumpy.from_npz(model)
-        return self
-
+    @classmethod
     def from_corpus(
-            self,
-            corpus_path: Optional[Path | str] = None,
-            corpus_formulae: Optional[Iterable] = None,
-            n_components: int = 25,
-            random_state: int = 42,
-            tau_percentile: float = 0.5,
+        cls,
+        corpus: str | Path | Iterable[str],
+        n_components: int = 25,
+        random_state: int = 42,
+        tau_percentile: float = 0.5,
+        ms2_model=None,
     ) -> 'FormulaScorer':
         """
-        Trains the FormulaScorer's GMMs on a corpus of
-         formulae. The GMMs are cached to disk after training,
-         so subsequent invocations from the exact same
-         corpus file bypass training.
-
-         Corpus can either be given as a filepath (corpus.txt),
-         or an iterable of formulae
-
-         Returns:
-             self, for chaining
+        A scorer whose chemical prior is fit to a corpus of formulae: a text file
+        (one formula per line) or an iterable of formula strings. Save the fitted
+        prior with `chem_prior.save(path, scorer.prior)` to skip refitting.
         """
-        if corpus_path:
-            if not Path(corpus_path).exists():
-                raise ValueError(
-                    f"{corpus_path} does not exist."
-                )
-
-            with open(corpus_path, "r") as f:
-                formulae: list[str] = f.readlines()
-        elif corpus_formulae:
-            formulae: list[str] = list(corpus_formulae)
+        if isinstance(corpus, (str, Path)):
+            formulae = Path(corpus).read_text().splitlines()
         else:
-            raise ValueError(
-                f"Either corpus_path or corpus_formulae must be given"
-            )
-
-        self.chem_prior_params = chem_prior.fit(
-            formulae,
-            n_components,
-            random_state,
-            tau_percentile,
-        )
-
-        return self
+            formulae = list(corpus)
+        prior = chem_prior.fit(formulae, n_components, random_state, tau_percentile)
+        return cls(prior=prior, ms2_model=ms2_model)
 
     def log_prior(
             self,
@@ -181,11 +144,11 @@ class FormulaScorer:
     ) -> float:
         """
         Chemical-plausibility log prior for a single formula, under this
-        scorer's currently loaded `chem_prior_params`. See `score()`'s
+        scorer's prior. See `score()`'s
         `chem_strength`/`chem_softness` for what `strength`/`softness` do.
         """
         return chem_prior.log_prior(
-            self.chem_prior_params,
+            self.prior,
             formula,
             strength=strength,
             softness=softness,
@@ -193,10 +156,8 @@ class FormulaScorer:
 
     @property
     def has_ms2(self) -> bool:
-        """
-        True once an MS2 reranker has been attached via `with_ms2()`.
-        """
-        return self._ms2_model is not None
+        """True if this scorer has an MS2 model."""
+        return self.ms2_model is not None
 
     def score(
         self,
@@ -234,7 +195,7 @@ class FormulaScorer:
             - `mass_loglik`: mass likelihood (i.e. based on mass error)
             - `ms2_logit`: raw MistNet output
                 (only when an MS2 spectrum was given and a MistNet was
-                 attached via `with_ms2()`)
+                 the scorer has an `ms2_model`)
 
             - `log_posterior`: Combination;
                   chem_weight*chem_logprior
@@ -286,7 +247,7 @@ class FormulaScorer:
                 also nudges borderline formulae below 0.
             ms2_peaks: Optional MS2 peak list as an (N, 2) array of
                 `[m/z, intensity]`, already de-isotoped and precursor-cropped.
-                Requires a reranker attached via `with_ms2()`; ignored otherwise.
+                Requires an `ms2_model`.
             instrument: Instrument name for the reranker's one-hot encoding.
             ms2_top_n: Only run the reranker on this many candidates, chosen by
                 the cheap terms (chem + mass + iso). MS2 costs ~O(candidates)
@@ -306,7 +267,7 @@ class FormulaScorer:
         """
         n = len(results)
         chem = chem_prior.batch_log_prior(
-            gmm_params=self.chem_prior_params,
+            gmm_params=self.prior,
             formulae=results.formulas(),
             strength=chem_strength,
             softness=chem_softness,
@@ -363,45 +324,28 @@ class FormulaScorer:
         Fill the `ms2_logit` column for the `top_n` candidates by log_posterior
         (the reranker is comparatively expensive). The rest stay NaN.
         """
-        if self._ms2_model is None:
+        if self.ms2_model is None:
             raise ValueError(
-                "ms2_peaks was given but no MistNet is attached. "
-                "Call scorer.with_ms2(model_or_npz_path) first."
+                "ms2_peaks was given but the scorer has no MS2 model: "
+                "pass FormulaScorer(ms2_model=...)"
             )
         logits_col = np.full(len(results), np.nan)
         results.scores['ms2_logit'] = logits_col
         if not len(results):
             return
 
-        from ..ms2 import ms2_logits, resolve_ion
-        from ..ms2.score import as_protonated_mz
-
         if precursor_mz is None:
             precursor_mz = results.query_mz
 
-        selected = _top_n(results.scores['log_posterior'], top_n)
+        # The model takes one ion per call
+        by_ion: dict[int, list[int]] = {}
+        for i in _top_n(results.scores['log_posterior'], top_n):
+            by_ion.setdefault(int(results.ion_idx[i]), []).append(int(i))
 
-        # Group by ion: the reranker takes one ion per call. Ions outside its
-        # fixed positive-mode vocabulary (incl. all of negative mode) are
-        # skipped and stay NaN. A +zH ion is scored as [M+H]+ at its [M+H]+ m/z.
-        by_ion: dict[tuple[str, int], list[int]] = {}
-        for i in selected:
-            ion = results.ion_of(i)
-            mist_ion = resolve_ion(ion)
-            if mist_ion is not None:
-                by_ion.setdefault((mist_ion, ion.charge), []).append(int(i))
-
-        formulas = [f.formula for f in results.formulas()]
-        for (mist_ion, charge), rows in by_ion.items():
-            logits_col[rows] = ms2_logits(
-                self._ms2_model,
-                [formulas[i] for i in rows],
-                mist_ion,
-                ms2_peaks,
-                precursor_mz=(
-                    precursor_mz if charge == 1
-                    else as_protonated_mz(precursor_mz, charge)
-                ),
+        for k, rows in by_ion.items():
+            logits_col[rows] = self.ms2_model.logits(
+                results.counts[rows], results.symbols, results.ions[k], ms2_peaks,
+                precursor_mz=precursor_mz,
                 instrument=instrument,
                 frag_ppm=frag_ppm,
                 batch_size=batch_size,

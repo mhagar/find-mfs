@@ -156,7 +156,7 @@ C28H36N8O4S2              [M+H]+                   -2.82       -0.001730       1
 The true formula (novobiocin, `C31H36N2O11`) ranks first.
 
 > Want a prior tuned to your own chemistry? Train one on any corpus of formula
-> strings with `FormulaScorer().from_corpus(corpus_formulae=my_formulae)`. Use
+> strings with `FormulaScorer.from_corpus(my_formulae)`. Use
 > `sort_by('chem_logprior')` to rank by the chemical prior alone.
 
 ### Jupyter Notebook:

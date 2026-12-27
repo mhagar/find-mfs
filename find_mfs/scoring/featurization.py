@@ -26,8 +26,11 @@ def _rdbe(
         counts: dict[str, int],
 ) -> float:
     """
-    # TODO: Unify this w utils.filtering.get_rdbe()
-    # TODO: Should just unify formula encoding more broadly tbh
+    TODO (decided 2026-12-26): replace with utils.filtering.get_rdbe(), i.e.
+    treat P as pentavalent (+1.5 per P instead of +0.5 here), then retrain the
+    bundled GMM on COCONUT_molecular_formulae.txt with
+    scripts/generate_default_gmm.py. Until then this must stay as-is: the
+    shipped prior was trained on these features.
 
     Ring and double bond equivalence.
     RDBE = 1 + C - H/2 + N/2 + P/2 - (Cl + Br + I + F)/2

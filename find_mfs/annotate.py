@@ -249,7 +249,7 @@ def annotate(
     Args:
         ms1: MS1 peaks: a full scan or just the precursor's envelope.
         ms2: MS2 peaks (de-isotoped, precursor-cropped) for the MS2 term; needs a
-            scorer with an MS2 model (`FormulaScorer().with_ms2()`).
+            scorer with an MS2 model (`FormulaScorer(ms2_model=MistNetNumpy.default())`).
         precursor_mz: The precursor m/z. Required without `ms1`.
         ion: The precursor's ion, if known ("[M+H]+"). With `ms1` it anchors the
             network: the other envelopes are labelled from the M it implies.

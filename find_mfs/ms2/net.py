@@ -52,7 +52,7 @@ FRAG_TYPE = 0
 
 # The shipped reranker weights, bundled as package data (see pyproject
 # [tool.setuptools.package-data]). This is the NPLIB1 checkpoint exported by
-# mist-fmfs; `MistNetNumpy.default()` / `with_ms2()` load it so consumers get
+# mist-fmfs; `MistNetNumpy.default()` loads it so consumers get
 # MS2 reranking with no extra files.
 _BUNDLED_NPZ = "mistnet_shipped.npz"
 
@@ -154,6 +154,11 @@ class MistNetNumpy:
     def default(cls, dtype=np.float32) -> "MistNetNumpy":
         """Load the reranker weights bundled with find-mfs (see :func:`bundled_npz_path`)."""
         return cls.from_npz(bundled_npz_path(), dtype=dtype)
+
+    def logits(self, counts, symbols, ion, ms2_peaks, **kwargs) -> np.ndarray:
+        """The MS2 model contract (see `FormulaScorer`): see `ms2.score.ms2_logits`."""
+        from .score import ms2_logits  # lazy: score.py imports this module
+        return ms2_logits(self, counts, symbols, ion, ms2_peaks, **kwargs)
 
     # -- embedding ---------------------------------------------------------- #
 

@@ -8,28 +8,19 @@ a find-mfs query
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import math
 from pathlib import Path
 from typing import Literal, TypedDict
 
 import numpy as np
+from scipy.linalg import solve_triangular
 from sklearn.mixture import GaussianMixture
 
 from ..core._formula import Formula
 from .featurization import (
     featurize_formula, contains_halogen, split_matrix_by_halogen
 )
-
-# Dir to save/load cached GMMs
-_CACHE_DIR = Path(__file__).resolve().parent / '.cache'
-
-# Bump whenever what save()/load() persist (or fit()'s behavior on a too-thin
-# class) changes. Baked into the cache filename so an old-format cache file is
-# simply invisible to a new fit() call -- never silently reused as if it were
-# still valid -- rather than needing per-field migration logic.
-_CACHE_SCHEMA_VERSION = 1
 
 # Minimum log prior floor
 _LOG_FLOOR = -50.0
@@ -223,8 +214,7 @@ def fit(
     Raises ValueError if either classes has too few formulae
      to fit (< max(n_components, 10))
 
-    Caches the fitted models on disk keyed by
-    (corpus hash, n_components, random_state, tau_percentile)
+    Not cached: persist the result with `save()` / `load()`.
 
     Args:
         formulae: List of formula strings (e.g. ["C6H12O6", ...])
@@ -238,17 +228,6 @@ def fit(
         dict with keys 'halofree' and 'halogen',
         each storing a (GMM, tau, scale) tuple
     """
-    cache_dir = _CACHE_DIR
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    gmm_cache = (
-            cache_dir
-            / f'gmm_v{_CACHE_SCHEMA_VERSION}_{corpus_hash(formulae)}_k{n_components}'
-              f'_rs{random_state}_p{tau_percentile}.json'
-    )
-
-    if gmm_cache.exists():
-        return load(gmm_cache)
-
     # Parse corpus and construct ftrs matrix
     features = parse_corpus(formulae)
 
@@ -289,12 +268,6 @@ def fit(
             gmm, tau, scale
         )
 
-    # Save params in case the same GMM set is requested again
-    save(
-        path=gmm_cache,
-        params=fitted_params,
-    )
-
     return fitted_params
 
 
@@ -302,15 +275,8 @@ def parse_corpus(
         formulae: list[str]
 ) -> np.ndarray:
     """
-    Parse formula strings into feature matrix, with disk caching
-    (i.e. skips parsing if already cached)
+    Parse formula strings into a feature matrix (unparseable lines are skipped).
     """
-    _CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    cache_path = _CACHE_DIR / f'features_{corpus_hash(formulae)}.npy'
-
-    if cache_path.exists():
-        return np.load(cache_path)
-
     # Iterate over file and featurize
     rows = []
     for formula_str in formulae:
@@ -331,9 +297,7 @@ def parse_corpus(
             f"Only {len(rows)} valid formulae parsed; need more data to train GMM"
         )
 
-    features = np.array(rows)
-    np.save(cache_path, features)
-    return features
+    return np.array(rows)
 
 
 def select_n_components(
@@ -465,27 +429,16 @@ def from_dict(
         gmm.weights_ = np.array(block['weights'])
         gmm.means_ = np.array(block['means'])
         gmm.covariances_ = np.array(block['covariances'])
-        gmm.precisions_cholesky_ = np.linalg.cholesky(
-            np.linalg.inv(gmm.covariances_)
-        )
+        # As sklearn computes it at fit time (triangular solve, not inv()), so a
+        # reloaded model scores like the fitted one
+        gmm.precisions_cholesky_ = np.array([
+            solve_triangular(np.linalg.cholesky(cov), np.eye(len(cov)), lower=True).T
+            for cov in gmm.covariances_
+        ])
 
         loaded[cls] = (gmm, block['tau'], block['scale'])
 
     return loaded
-
-
-def corpus_hash(
-        formulae: list[str]
-) -> str:
-    """
-    Return a hash of the corpus content
-    (Used to check whether a GMM has already
-    been trained on disk)
-    """
-    h = hashlib.sha256()
-    for s in formulae:
-        h.update(s.encode())
-    return h.hexdigest()[:16]
 
 
 #### UTILS / HELPERS ####
