@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import numpy as np
 from ..core._formula import Formula
+from ..utils.filtering import get_rdbe
 
 # Feature layout (order matters, must match featurize_formula() )
 RATIO_FEATURES = ('H', 'O')                    # X/C ratio
@@ -22,40 +23,18 @@ HALOGEN_COLS = tuple(
 _HETEROATOMS = {'N', 'O', 'S', 'P', 'F', 'Cl', 'Br', 'I', 'Se', 'Si', 'B'}
 
 
-def _rdbe(
-        counts: dict[str, int],
-) -> float:
-    """
-    TODO (decided 2026-12-26): replace with utils.filtering.get_rdbe(), i.e.
-    treat P as pentavalent (+1.5 per P instead of +0.5 here), then retrain the
-    bundled GMM on COCONUT_molecular_formulae.txt with
-    scripts/generate_default_gmm.py. Until then this must stay as-is: the
-    shipped prior was trained on these features.
-
-    Ring and double bond equivalence.
-    RDBE = 1 + C - H/2 + N/2 + P/2 - (Cl + Br + I + F)/2
-    """
-    c = counts.get('C', 0)
-    h = counts.get('H', 0)
-    n = counts.get('N', 0)
-    p = counts.get('P', 0)
-    hal = (
-        counts.get('F', 0) + counts.get('Cl', 0)
-        + counts.get('Br', 0) + counts.get('I', 0)
-    )
-    return 1.0 + c - h / 2.0 + n / 2.0 + p / 2.0 - hal / 2.0
-
-
 def featurize_formula(
         formula: Formula
 ) -> np.ndarray | None:
     """
     Convert a Formula into a GMM feature vector
-    Returns None if the formula has no carbon (can't compute ratios).
+    Returns None without carbon (no ratios) or with an element of unknown
+    valence (no RDBE); `log_prior` gives those the floor value.
     """
     elem_counts = formula.counts
     c_count = elem_counts.get('C', 0)
-    if c_count == 0:
+    rdbe = get_rdbe(formula)
+    if c_count == 0 or rdbe is None:
         return None
 
     feats = np.empty(N_FEATURES, dtype=np.float64)
@@ -72,7 +51,6 @@ def featurize_formula(
         i += 1
 
     # RDBE
-    rdbe = _rdbe(elem_counts)
     feats[i] = rdbe
     i += 1
 

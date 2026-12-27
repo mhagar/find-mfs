@@ -51,9 +51,10 @@ def test_auto_selects_tallest_envelope_when_no_precursor(spectrum):
 
 
 @pytest.mark.xfail(
-    reason="Near-tie (0.09 log-posterior) since Fisher's method in isotope_loglik "
-           "(b32d4fa): both fits score ~0, prior + mass error decide. "
-           "Revisit after calibrating the isotope sigmas.",
+    reason="Near-tie since Fisher's method in isotope_loglik (b32d4fa): both fits "
+           "score ~0, so prior + mass error decide. Passes with the P-pentavalent "
+           "prior (2026-12-26), but only by 0.11 log-posterior. Revisit after "
+           "calibrating the isotope sigmas.",
     strict=False,
 )
 def test_auto_does_not_annotate_the_fragment_as_analyte(spectrum):
