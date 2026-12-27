@@ -130,7 +130,7 @@ class FormulaScorer:
         prior with `chem_prior.save(path, scorer.prior)` to skip refitting.
         """
         if isinstance(corpus, (str, Path)):
-            formulae = Path(corpus).read_text().splitlines()
+            formulae = Path(corpus).read_text(encoding="utf-8").splitlines()
         else:
             formulae = list(corpus)
         prior = chem_prior.fit(formulae, n_components, random_state, tau_percentile)

@@ -45,7 +45,7 @@ def main() -> None:
     if not CORPUS.exists():
         raise SystemExit(f"Corpus not found: {CORPUS}")
 
-    formulae = CORPUS.read_text().splitlines()
+    formulae = CORPUS.read_text(encoding="utf-8").splitlines()
     print(f"Fitting on {len(formulae):,} formulae from {CORPUS.name} ...")
     params = chem_prior.to_dict(chem_prior.fit(
         formulae,
@@ -58,7 +58,7 @@ def main() -> None:
 
     # json.dumps output is valid Python here (dicts/lists/floats/strings only).
     body = json.dumps(params, indent=1)
-    OUT.write_text(_HEADER.format(k=N_COMPONENTS, p=TAU_PERCENTILE) + body + "\n")
+    OUT.write_text(_HEADER.format(k=N_COMPONENTS, p=TAU_PERCENTILE) + body + "\n", encoding="utf-8")
     print(f"Wrote {OUT}")
 
 

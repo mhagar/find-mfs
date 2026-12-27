@@ -345,7 +345,7 @@ def save(
     """
     Save fitted per-class GMM parameters to a JSON file (layout: see `to_dict`)
     """
-    Path(path).write_text(json.dumps(to_dict(params)))
+    Path(path).write_text(json.dumps(to_dict(params)), encoding="utf-8")
 
 
 def to_dict(
@@ -386,7 +386,7 @@ def load(
         'halogen': (gmm, tau, scale),
     }
     """
-    data = json.loads(Path(path).read_text())
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
     try:
         return from_dict(data)
     except ValueError as e:

@@ -59,7 +59,7 @@ class TestFormulaScorerFit:
 
     def test_from_corpus_reads_a_file(self, tmp_path):
         path = tmp_path / "corpus.txt"
-        path.write_text("\n".join(METABOLITE_CORPUS))
+        path.write_text("\n".join(METABOLITE_CORPUS), encoding="utf-8")
         from_file = FormulaScorer.from_corpus(path, n_components=3)
         from_list = FormulaScorer.from_corpus(METABOLITE_CORPUS, n_components=3)
         assert from_file.log_prior(Formula("C6H12O6")) == from_list.log_prior(Formula("C6H12O6"))

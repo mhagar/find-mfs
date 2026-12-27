@@ -22,7 +22,7 @@ _SCORER = FormulaScorer()
 
 DATA_FILE = Path(__file__).parent / "data" / "chemcalc_envelopes.json"
 
-with open(DATA_FILE) as f:
+with open(DATA_FILE, encoding="utf-8") as f:
     _DATA = json.load(f)
 
 
