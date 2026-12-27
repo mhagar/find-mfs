@@ -288,7 +288,7 @@ class TestTwoModelGate:
 
         # Same formula scores identically after a round trip.
         for f in ("C6H12O6", "C8H10N4O2"):
-            assert reloaded.log_prior(Formula(f)) == pytest.approx(scorer.log_prior(Formula(f)), rel=1e-12)
+            assert reloaded.log_prior(Formula(f)) == pytest.approx(scorer.log_prior(Formula(f)), rel=1e-9)  # BLAS rounding varies by platform
 
 
 class TestSoftGate:
