@@ -26,13 +26,13 @@ from functools import lru_cache
 
 import numpy as np
 
-import molmass
-
 from find_mfs.spectra import SpectrumArray
 
+from find_mfs.core._formula import Formula
 from find_mfs.core.finder import get_finder
+from find_mfs.core.ion import Ion
 
-from .tables import ELEMENTS_FOR, ION_TO_ADDUCT
+from .tables import ELEMENTS_FOR, ION_LST
 
 
 @dataclass
@@ -64,98 +64,13 @@ def _query_kwargs(
         filter_rdbe: tuple[float, float],
         check_octet: bool,
 ):
-    adduct, charge = ION_TO_ADDUCT[ion]
     return dict(
-        charge=charge,
-        adduct=adduct,
+        ion=Ion(ion),
         max_counts=max_counts,  # subset-of-budget: unmentioned elements capped at 0
-        error_ppm=frag_ppm,
+        ppm=frag_ppm,
         filter_rdbe=filter_rdbe,
         check_octet=check_octet,
     )
-
-
-# Commented out - this was too slow and i retired it for batch
-# def assign_spectrum(
-#     spec: SpectrumArray,
-#     root_formula: str,
-#     ion: str,
-#     *,
-#     frag_ppm: float = 10.0,
-#     filter_rdbe: tuple[float, float] = (0.0, 100.0),
-#     check_octet: bool = True,
-# ) -> SpectrumAssignment:
-#     """
-#     Assign subformulae to the peaks of `spec` under `root_formula`+`ion`
-#
-#     `spec` is expected base-peak normalized (see `spectrum.build_spectrum`)
-#     """
-#     if ion not in ION_TO_ADDUCT:
-#         raise ValueError(
-#             f"Unknown ion {ion!r}; expected one of {sorted(ION_TO_ADDUCT)}"
-#         )
-#     finder = get_finder(ELEMENTS_FOR[bool(use_halogens)])
-#     qkw = _query_kwargs(
-#         root_formula,
-#         ion,
-#         frag_ppm,
-#         filter_rdbe,
-#         check_octet,
-#     )   # subset-of-root: unmentioned elements capped at 0
-#
-#     return _assign_monoisotopic(
-#         spec,
-#         root_formula,
-#         ion,
-#         finder,
-#         qkw,
-#     )
-
-# Commented out: this was too slow, i retired it for batch
-# def _assign_monoisotopic(
-#         spec: SpectrumArray,
-#         root_formula: str,
-#         ion: str,
-#         finder: FormulaFinder,
-#         qkw: dict,
-# ) -> SpectrumAssignment:
-#     """
-#     Nearest-monoisotopic subformula per peak (old-pipeline semantics)
-#
-#     # TODO: selects mass error mf for each peak. Not smart. Revisit
-#     """
-#     out = SpectrumAssignment(
-#         root_formula=root_formula,
-#         ion=ion,
-#     )
-#
-#     # dedup by formula, summing intensity
-#     seen: dict[str, PeakMatch] = {}
-#     for i in range(spec.shape[0]):
-#         res = finder.find_formulae(
-#             mass=float(spec["mz"][i]),
-#             **qkw,
-#         )
-#
-#         if len(res) == 0:
-#             continue
-#
-#         best = res[0]  # by default sorted by |error|
-#
-#         formula = best.formula.formula
-#         if formula in seen:
-#             seen[formula].intensity += float(spec["intsy"][i])
-#             continue
-#         match = PeakMatch(
-#             mz=float(spec["mz"][i]),
-#             intensity=float(spec["intsy"][i]),
-#             formula=formula,
-#             mass=best.formula.monoisotopic_mass,
-#             ppm=float(best.error_ppm),
-#         )
-#         seen[formula] = match
-#         out.matches.append(match)
-#     return out
 
 
 # Cross-root batch assignment:
@@ -175,10 +90,10 @@ def _root_count_vec_cached(
 ) -> tuple:
     idx = {str(s): i for i, s in enumerate(symbols)}
     vec = [0] * len(symbols)
-    for sym, item in molmass.Formula(root_formula).composition().items():
-        col = idx.get(str(sym))
+    for sym, count in Formula(root_formula).counts.items():
+        col = idx.get(sym)
         if col is not None:
-            vec[col] = item.count
+            vec[col] = count
     return tuple(vec)
 
 
@@ -190,8 +105,7 @@ def _root_count_vec(
     Element-count vector for `root_formula` aligned to `symbols` order
 
     The same root formula string recurs heavily across spectra/ions (decoy
-    pools overlap for similar precursor masses), so the actual molmass parse +
-    composition() walk is cached by (formula, symbols) -- a pure, deterministic
+    pools overlap for similar precursor masses), so the parse is cached by (formula, symbols) -- a pure, deterministic
     computation. Returns a fresh array each call so callers can't mutate the
     cached entry.
     """
@@ -222,13 +136,11 @@ def assign_spectrum_batch(
     Equivalent to calling `assign_spectrum` once per root, but far fewer
      mass decomposition queries. `spec` is expected base-peak normalized.
     """
-    if ion not in ION_TO_ADDUCT:
-        raise ValueError(
-            f"Unknown ion {ion!r}; expected one of {sorted(ION_TO_ADDUCT)}"
-        )
+    if ion not in ION_LST:
+        raise ValueError(f"Unknown ion {ion!r}; expected one of {ION_LST}")
     roots = list(dict.fromkeys(roots))  # dedup, preserve order
     finder = get_finder(ELEMENTS_FOR[bool(use_halogens)])
-    symbols = finder._symbols
+    symbols = finder.symbols
 
     root_vecs = {r: _root_count_vec(r, symbols) for r in roots}
     if root_vecs:
@@ -245,10 +157,9 @@ def assign_spectrum_batch(
     for i in range(spec.shape[0]):
         mz = float(spec["mz"][i])
         intsy = float(spec["intsy"][i])
-        res = finder.find_formulae(mass=mz, **qkw)
-        b = res._backend
-        if len(b):
-            peak_enum.append((mz, intsy, res, b._counts, np.asarray(b._error_ppm)))
+        res = finder.find_formulae(mz, **qkw)
+        if len(res):
+            peak_enum.append((mz, intsy, res, res.counts, res.error_ppm))
         else:
             peak_enum.append((mz, intsy, res, None, None))
 

@@ -10,14 +10,13 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 import IsoSpecPy as iso
-from molmass import Formula
-from molmass.elements import ELECTRON
+from ..core._formula import ELECTRON_MASS
 
 if TYPE_CHECKING:
-    from ..core.light_formula import LightFormula
+    from ..core._formula import Formula
 
 def get_isotope_envelope(
-    formula: Formula | LightFormula,
+    formula: Formula,
     mz_tolerance: float,
     threshold: float,
 ) -> np.ndarray:
@@ -50,11 +49,7 @@ def get_isotope_envelope(
     # Build a neutral formula string for IsoSpecPy without relying on parsing
     # charge-annotated formula strings (e.g. "[C6H11O6]2+").
     charge = formula.charge
-    pairs = [
-        (sym, item.count)
-        for sym, item in formula.composition().items()
-        if sym and sym != 'e-' and item.count > 0
-    ]
+    pairs = list(formula.counts.items())
     if not pairs:
         return np.empty((0, 2), dtype=np.float32)
 
@@ -80,7 +75,7 @@ def get_isotope_envelope(
         # Adjust mass for charge state
         if charge != 0:
             # Convert neutral mass to m/z
-            mz = (mass - charge * ELECTRON.mass) / abs(charge)
+            mz = (mass - charge * ELECTRON_MASS) / abs(charge)
         else:
             mz = mass
 

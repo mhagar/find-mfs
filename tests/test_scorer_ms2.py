@@ -26,10 +26,8 @@ PEAKS = spec_from_pairs(np.array([
 ]))
 
 
-def _results(adduct="H", charge=1, error_ppm=2.0):
-    return get_finder("CHNOPS").find_formulae(
-        mass=PRECURSOR, charge=charge, adduct=adduct, error_ppm=error_ppm
-    )
+def _results(ion="[M+H]+", ppm=2.0):
+    return get_finder("CHNOPS").find_formulae(PRECURSOR, ion, ppm=ppm)
 
 
 @pytest.fixture(scope="module")
@@ -60,23 +58,21 @@ def test_score_populates_ms2_logit(scorer):
     scorer.score(
         res, precursor_mz=PRECURSOR, ms2_peaks=PEAKS, ms2_top_n=None
     )
-    logits = [c.ms2_logit for c in res.candidates]
-    assert all(v is not None for v in logits)
+    logits = res.scores['ms2_logit']
+    assert not np.isnan(logits).any()
     assert len(set(logits)) > 1, "every candidate got the same logit"
 
 
 def test_no_ms2_peaks_leaves_the_term_absent(scorer):
     res = _results()
     scorer.score(res, precursor_mz=PRECURSOR)
-    assert all(c.ms2_logit is None for c in res.candidates)
+    assert 'ms2_logit' not in res.scores
     # ...and the posterior is then just the per-candidate terms
-    np.testing.assert_allclose(
-        res.log_posterior(), [c.log_posterior for c in res.candidates]
-    )
+    np.testing.assert_allclose(res.log_posterior(), res.scores['log_posterior'])
 
 
 def test_top_n_limits_the_cascade(scorer):
-    res = _results(error_ppm=10.0)
+    res = _results(ppm=10.0)
     n = len(res)
     assert n > 20, "need a decent candidate pool to exercise the cut"
 
@@ -84,35 +80,30 @@ def test_top_n_limits_the_cascade(scorer):
         res, precursor_mz=PRECURSOR, ms2_peaks=PEAKS,
         ms2_top_n=10
     )
-    scored = [c for c in res.candidates if c.ms2_logit is not None]
+    scored = np.flatnonzero(~np.isnan(res.scores['ms2_logit']))
     assert len(scored) == 10
 
     # the cut must be taken on the cheap terms, best-first
-    best_base = sorted(
-        res.candidates, key=lambda c: c.log_posterior, reverse=True
-    )[:10]
-    assert {id(c) for c in scored} == {id(c) for c in best_base}
+    best_base = np.argsort(-res.scores['log_posterior'])[:10]
+    assert set(scored) == set(best_base)
 
 
 def test_unscored_candidates_never_outrank_scored_ones(scorer):
     """The cascade must not reward a candidate for being skipped."""
-    res = _results(error_ppm=10.0)
+    res = _results(ppm=10.0)
     scorer.score(
         res, precursor_mz=PRECURSOR, ms2_peaks=PEAKS, ms2_top_n=10
     )
     ll = res.ms2_loglik()
-    unscored = [v for v, c in zip(ll, res.candidates) if c.ms2_logit is None]
-    scored = [v for v, c in zip(ll, res.candidates) if c.ms2_logit is not None]
-    assert max(unscored) <= min(scored)
+    is_scored = ~np.isnan(res.scores['ms2_logit'])
+    assert ll[~is_scored].max() <= ll[is_scored].min()
 
 
 def test_ion_outside_the_reranker_vocabulary_is_skipped(scorer):
     """Negative mode has no column in the 7-ion head -- skip, don't crash."""
-    res = get_finder("CHNOPS").find_formulae(
-        mass=PRECURSOR, charge=-1, adduct="-H", error_ppm=2.0
-    )
+    res = _results("[M-H]-")
     scorer.score(res, precursor_mz=PRECURSOR, ms2_peaks=PEAKS)
-    assert all(c.ms2_logit is None for c in res.candidates)
+    assert np.isnan(res.scores['ms2_logit']).all()
     np.testing.assert_array_equal(res.ms2_loglik(), np.zeros(len(res)))
 
 
@@ -121,30 +112,26 @@ def test_doubly_protonated_is_scored_as_protonated(scorer):
     from find_mfs.ms2.score import as_protonated_mz
     mz2 = (PRECURSOR + 1.00727646688) / 2           # [M+2H]2+ of the same M
     assert as_protonated_mz(mz2, 2) == pytest.approx(PRECURSOR, abs=1e-6)
-    z1, z2 = _results(), get_finder("CHNOPS").find_formulae(
-        mass=2 * mz2, charge=2, adduct="H2", error_ppm=2.0
-    )
+    z1, z2 = _results(), get_finder("CHNOPS").find_formulae(mz2, "[M+2H]2+", ppm=2.0)
     scorer.score(z1, precursor_mz=PRECURSOR, ms2_peaks=PEAKS, ms2_top_n=None)
     scorer.score(z2, precursor_mz=mz2, ms2_peaks=PEAKS, ms2_top_n=None)
-    logit = lambda res: {c.formula.formula: c.ms2_logit for c in res.candidates}
+    logit = lambda res: {c.formula.formula: c.ms2_logit for c in res}
     assert logit(z2) == pytest.approx(logit(z1), rel=1e-5)
 
 
 def test_ms2_changes_the_ranking(scorer):
-    res = _results(error_ppm=10.0)
+    res = _results(ppm=10.0)
     scorer.score(res, precursor_mz=PRECURSOR, ms2_peaks=PEAKS, ms2_top_n=None)
-    with_ms2 = [c.formula.formula for c in
-                res.sort_by_posterior(ms2_weight=1.0).candidates[:10]]
-    without = [c.formula.formula for c in
-               res.sort_by_posterior(ms2_weight=0.0).candidates[:10]]
-    assert with_ms2 != without
+    with_ms2 = res.sort_by_posterior(ms2_weight=1.0)[:10].counts
+    without = res.sort_by_posterior(ms2_weight=0.0)[:10].counts
+    assert not np.array_equal(with_ms2, without)
 
 
 def test_score_is_idempotent(scorer):
     """Re-scoring the same results must not accumulate or drift."""
     res = _results()
     scorer.score(res, precursor_mz=PRECURSOR, ms2_peaks=PEAKS, ms2_top_n=None)
-    first = [(c.log_posterior, c.ms2_logit) for c in res.candidates]
+    first = {k: v.copy() for k, v in res.scores.items()}
     scorer.score(res, precursor_mz=PRECURSOR, ms2_peaks=PEAKS, ms2_top_n=None)
-    second = [(c.log_posterior, c.ms2_logit) for c in res.candidates]
-    assert first == second
+    for k, v in first.items():
+        np.testing.assert_array_equal(res.scores[k], v)

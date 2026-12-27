@@ -3,18 +3,7 @@ This module compares functions for manipulating/comparing formulae
 """
 import re
 from typing import Iterable
-from molmass import Formula, ELEMENTS
-
-def formula_match(
-    formula_a: Formula,
-    formula_b: Formula,
-) -> bool:
-    """
-    Returns true if two formulae are the same
-    """
-    if formula_a.formula == formula_b.formula:
-        return True
-    return False
+from molmass import ELEMENTS
 
 def parse_counts(
     formula: str,

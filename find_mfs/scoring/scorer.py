@@ -40,7 +40,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Iterable, Optional
 
 import numpy as np
-from molmass import Formula
 
 from . import chem_prior
 from ..isotopes.envelope import get_isotope_envelope
@@ -48,28 +47,21 @@ from ._coconut_gmm import DEFAULT_GMM_PARAMS
 from .likelihoods import isotope_loglik, mass_loglik
 
 if TYPE_CHECKING:
-    from ..core.results import FormulaSearchResults, FormulaCandidate
-    from ..core.light_formula import LightFormula
+    from ..core._formula import Formula
+    from ..core.results import FormulaSearchResults
 
-def _top_by_posterior(candidates: list, top_n: int | None) -> list:
+def _top_n(values: np.ndarray, top_n: int | None) -> np.ndarray:
     """
-    The `top_n` candidates by the log-posterior accumulated so far.
+    Indices of the `top_n` highest `values` (all indices if `top_n` is None).
 
-    Shared by the isotope and MS2 cascade stages. `None` means no cut. The cut
-    is global -- it spans adducts in a concatenated set, so a strong candidate
-    under one adduct is not crowded out by weak ones under another.
+    Shared by the isotope and MS2 cascade stages. The cut is global -- it spans
+    ions in a concatenated set, so a strong candidate under one ion is not
+    crowded out by weak ones under another.
     """
-    if top_n is None or len(candidates) <= top_n:
-        return candidates
-    order = sorted(
-        range(len(candidates)),
-        key=lambda i: (
-            -np.inf if candidates[i].log_posterior is None
-            else candidates[i].log_posterior
-        ),
-        reverse=True,
-    )
-    return [candidates[i] for i in order[:top_n]]
+    if top_n is None or len(values) <= top_n:
+        return np.arange(len(values))
+    return np.argpartition(-values, top_n)[:top_n]
+
 
 class FormulaScorer:
     """
@@ -183,7 +175,7 @@ class FormulaScorer:
 
     def log_prior(
             self,
-            formula: Formula | 'LightFormula',
+            formula: 'Formula',
             strength: float = 1.0,
             softness: float = 1.0,
     ) -> float:
@@ -235,13 +227,13 @@ class FormulaScorer:
         """
         Score all candidates in-place with a stacked log-posterior.
 
-        Attaches these scalar log-terms to each candidate:
+        Fills these columns of `results.scores` (NaN = not scored):
             - `chem_logprior`: GMM chemical-plausibility prior, log P(formula)
             - `iso_loglik`: isotope-pattern likelihood
-                (None when no observed envelope is given or the candidate can't be simulated)
+                (all NaN when no observed envelope is given)
             - `mass_loglik`: mass likelihood (i.e. based on mass error)
             - `ms2_logit`: raw MistNet output
-                (None unless an MS2 spectrum was given and a MistNet was
+                (only when an MS2 spectrum was given and a MistNet was
                  attached via `with_ms2()`)
 
             - `log_posterior`: Combination;
@@ -280,9 +272,8 @@ class FormulaScorer:
             iso_top_n: Only simulate isotope envelopes for this many candidates,
                 chosen by the chem + mass terms. Simulation costs ~0.4 ms each,
                 so scoring a full decomposition is seconds per spectrum. None
-                scores every candidate. Skipped candidates keep
-                `iso_loglik=None` and contribute 0 -- the same as when no MS1
-                was supplied.
+                scores every candidate. Skipped candidates get the lowest
+                simulated value.
             iso_weight: Weight on the isotope likelihood
             mass_weight: Weight on the mass likelihood
             chem_weight: Weight on the chemical plausibility prior
@@ -301,7 +292,7 @@ class FormulaScorer:
                 the cheap terms (chem + mass + iso). MS2 costs ~O(candidates)
                 network evaluations with an O(peaks^2) constant, so scoring a
                 full decomposition is seconds per spectrum. None scores every
-                candidate. Candidates outside the cut keep `ms2_logit=None` and
+                candidate. Candidates outside the cut keep a NaN `ms2_logit` and
                 are floored -- never favoured -- by `ms2_loglik()`.
 
                 Note this makes the pipeline a **cascade**, not a pure additive
@@ -313,91 +304,43 @@ class FormulaScorer:
         Raises:
             ValueError: If `ms2_peaks` is given without a reranker attached.
         """
-        # Materialize once: `results.candidates` rebuilds the list on every
-        # access (the underlying FormulaCandidates are cached, so mutating
-        # these objects does persist).
-        candidates = results.candidates
-        n_candidates = len(candidates)
-
-        # Calculate chem log priors
-        chem_logpriors: np.ndarray = chem_prior.batch_log_prior(
+        n = len(results)
+        chem = chem_prior.batch_log_prior(
             gmm_params=self.chem_prior_params,
-            formulae=[c.formula for c in candidates],
+            formulae=results.formulas(),
             strength=chem_strength,
             softness=chem_softness,
         )
+        mass = np.array([mass_loglik(e, sigma_ppm=mass_sigma_ppm) for e in results.error_ppm])
+        posterior = chem_weight * chem + mass_weight * mass
 
-        # Calculate mass log liks
-        mass_logliks: np.ndarray = np.array([
-            mass_loglik(
-                candidate.error_ppm,
-                sigma_ppm=mass_sigma_ppm,
-            ) for candidate in candidates
-        ])
-
-        # Calculate isotope log_lik
-        # IsoSpecPy calls are ~0.4 ms per candidate, so only the top
-        # `iso_top_n` candidates are used, sorted by semi_log_posterior
-        iso_logliks: np.ndarray = np.full(
-            len(candidates),
-            fill_value=None,
-        )
-        # Skip when nothing no candidates, or iso_top_n=0
-        # (Nothing would be scored)
-        if (
-            ms1_peaks is not None
-            and n_candidates > 0
-            and (iso_top_n is None or iso_top_n > 0)
-        ):
-            semi_log_posterior: np.ndarray = (
-                    chem_weight * chem_logpriors
-                    + mass_weight * mass_logliks
-            )
-
-            if iso_top_n is None or iso_top_n >= n_candidates:
-                top_idx = np.arange(n_candidates)
-            else:
-                top_idx: np.ndarray = np.argpartition(
-                    -semi_log_posterior, iso_top_n
-                )[:iso_top_n]
-
-            top_logliks = np.array([
+        # Isotope term: IsoSpecPy is ~0.4 ms per candidate, so only the top
+        # `iso_top_n` by the cheap terms are simulated. The rest get the lowest
+        # simulated value.
+        iso = np.full(n, np.nan)
+        if ms1_peaks is not None and n > 0 and (iso_top_n is None or iso_top_n > 0):
+            top = _top_n(posterior, iso_top_n)
+            top_ll = np.array([
                 isotope_loglik(
-                    ion_formula=candidates[i].ion_formula,
+                    ion_formula=results.ion_formula(i),
                     ms1_peaks=ms1_peaks,
                     ppm=iso_ppm,
                     mz_match_da=iso_mz_match_da,
                     min_rel=iso_min_rel,
-                ) for i in top_idx
+                ) for i in top
             ])
+            iso[:] = top_ll.min()
+            iso[top] = top_ll
+            posterior = posterior + iso_weight * iso
 
-            # For candidates in which weren't scored,
-            #   give whatever the minimum iso_loglik was
-            iso_logliks: np.ndarray = np.full(
-                len(candidates),
-                fill_value=min(top_logliks),
-                dtype=np.float64,
-            )
-            iso_logliks[top_idx] = top_logliks
-
-        # Finally assign chem_log_prior, mass_loglik, and iso_loglik to each
-        for i, candidate in enumerate(candidates):
-            candidate.chem_logprior = float(chem_logpriors[i])
-            candidate.mass_loglik = float(mass_logliks[i])
-            candidate.iso_loglik = iso_logliks[i]
-
-            candidate.log_posterior = (
-                    chem_weight * candidate.chem_logprior
-                    + mass_weight * candidate.mass_loglik
-                    + iso_weight * (
-                        0.0 if candidate.iso_loglik is None
-                        else candidate.iso_loglik
-                    )
-            )
+        results.scores['chem_logprior'] = chem
+        results.scores['mass_loglik'] = mass
+        results.scores['iso_loglik'] = iso
+        results.scores['log_posterior'] = posterior
 
         if ms2_peaks is not None:
             self._score_ms2(
-                results, candidates, ms2_peaks,
+                results, ms2_peaks,
                 precursor_mz=precursor_mz,
                 instrument=instrument,
                 top_n=ms2_top_n,
@@ -408,7 +351,6 @@ class FormulaScorer:
     def _score_ms2(
         self,
         results: 'FormulaSearchResults',
-        candidates: list,
         ms2_peaks: np.ndarray,
         *,
         precursor_mz: float | None,
@@ -418,52 +360,43 @@ class FormulaScorer:
         batch_size: int,
     ) -> None:
         """
-        Populate `ms2_logit` on the top candidates
-
-        Runs only on the `top_n` candidates ranked by log_posterior,
-         because MistNet relatively expensive to run.
-
-        The rest keep `ms2_logit = None`.
+        Fill the `ms2_logit` column for the `top_n` candidates by log_posterior
+        (the reranker is comparatively expensive). The rest stay NaN.
         """
         if self._ms2_model is None:
             raise ValueError(
                 "ms2_peaks was given but no MistNet is attached. "
                 "Call scorer.with_ms2(model_or_npz_path) first."
             )
-        if not candidates:
+        logits_col = np.full(len(results), np.nan)
+        results.scores['ms2_logit'] = logits_col
+        if not len(results):
             return
 
         from ..ms2 import ms2_logits, resolve_ion
         from ..ms2.score import as_protonated_mz
 
         if precursor_mz is None:
-            precursor_mz = results.query_mass
+            precursor_mz = results.query_mz
 
-        # Rank by the cheap terms to choose who is worth the network pass.
-        # The cut is global: it spans adducts, so a strong candidate under one
-        # adduct is not crowded out by weak ones under another.
-        selected = _top_by_posterior(candidates, top_n)
+        selected = _top_n(results.scores['log_posterior'], top_n)
 
-        # Group by ion: the reranker takes one ion per call (it drives both the
-        # subformula assignment and the ion one-hot). Candidates whose ion is
-        # outside the reranker's fixed positive-mode vocabulary -- including all
-        # of negative mode -- are skipped and keep ms2_logit = None.
-        # Keyed by charge too: a +zH ion is scored as [M+H]+ at its [M+H]+ m/z.
-        by_ion: dict[tuple[str, int], list] = {}
-        for candidate in selected:
-            charge = (
-                candidate.ion_formula.charge
-                if candidate.ion_formula is not None else 1
-            )
-            ion = resolve_ion(candidate.adduct, charge)
-            if ion is not None:
-                by_ion.setdefault((ion, charge), []).append(candidate)
+        # Group by ion: the reranker takes one ion per call. Ions outside its
+        # fixed positive-mode vocabulary (incl. all of negative mode) are
+        # skipped and stay NaN. A +zH ion is scored as [M+H]+ at its [M+H]+ m/z.
+        by_ion: dict[tuple[str, int], list[int]] = {}
+        for i in selected:
+            ion = results.ion_of(i)
+            mist_ion = resolve_ion(ion)
+            if mist_ion is not None:
+                by_ion.setdefault((mist_ion, ion.charge), []).append(int(i))
 
-        for (ion, charge), group in by_ion.items():
-            logits = ms2_logits(
+        formulas = [f.formula for f in results.formulas()]
+        for (mist_ion, charge), rows in by_ion.items():
+            logits_col[rows] = ms2_logits(
                 self._ms2_model,
-                [c.formula.formula for c in group],
-                ion,
+                [formulas[i] for i in rows],
+                mist_ion,
                 ms2_peaks,
                 precursor_mz=(
                     precursor_mz if charge == 1
@@ -473,5 +406,3 @@ class FormulaScorer:
                 frag_ppm=frag_ppm,
                 batch_size=batch_size,
             )
-            for candidate, logit in zip(group, logits):
-                candidate.ms2_logit = float(logit)

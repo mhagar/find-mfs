@@ -3,7 +3,7 @@ Tests for halogen detection
 """
 import numpy as np
 import pytest
-from molmass import Formula
+from find_mfs import Formula
 from find_mfs.spectra.halogen import envelope_is_halogen
 from find_mfs.isotopes.envelope import get_isotope_envelope
 from find_mfs.spectra.envelopes import to_spec_arr, ISOTOPE_SPACING

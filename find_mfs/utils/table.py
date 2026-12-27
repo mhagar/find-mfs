@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from typing import Callable, Literal, TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from ..core.finder import FormulaCandidate
+    from ..core.results import FormulaCandidate
 
 
 @dataclass
@@ -41,6 +41,12 @@ _COLUMNS: list[_ColumnSpec] = [
         enabled=lambda cs: True,
         value=lambda c: c.formula.formula,
         df_key='formula', df_value=lambda c: c.formula.formula,
+    ),
+    _ColumnSpec(
+        header='Ion', width=14, align='<',
+        enabled=lambda cs: True,
+        value=lambda c: c.ion.label,
+        df_key='ion', df_value=lambda c: c.ion.label,
     ),
     _ColumnSpec(
         header='Error (ppm)', width=15, align='>',

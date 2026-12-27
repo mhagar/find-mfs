@@ -1,302 +1,213 @@
 # cython: boundscheck=False, wraparound=False, cdivision=True, language_level=3
 """
-Cython extension type for LightFormula — C struct under the hood
-for fast attribute access, from_counts(), and string building.
+`Formula`: the molecular formula type used throughout find-mfs.
+
+Stores element counts, charge and monoisotopic mass directly. Candidates coming
+out of the decomposition kernel are built with `Formula.from_counts`, which
+skips parsing and mass calculation entirely (both are already known).
+
+Element data (isotope masses, electron mass) comes from molmass.
 """
-from functools import reduce
-from math import gcd
+import re
 
-from molmass import Formula, Composition
-from molmass.elements import ELEMENTS
+from molmass.elements import ELEMENTS, ELECTRON
+
+ELECTRON_MASS = ELECTRON.mass
+
+_TOKEN = re.compile(r'([A-Z][a-z]?)(\d*)')
+_BODY = re.compile(r'(?:[A-Z][a-z]?\d*)*')
+_BRACKETED = re.compile(r'\[(.*)\](\d*)([+-])')
+_TRAILING_SIGNS = re.compile(r'(.*?)(\++|-+)')
+
+_MONO_MASS: dict = {}
 
 
-cdef class LightFormula:
-    """Drop-in replacement for molmass.Formula in the hot candidate path."""
+def element_mass(str symbol) -> float:
+    """
+    Mass of an element's most abundant isotope (the convention used for
+    monoisotopic masses in MS, and by molmass).
+    """
+    mass = _MONO_MASS.get(symbol)
+    if mass is None:
+        isotopes = ELEMENTS[symbol].isotopes.values()
+        mass = max(isotopes, key=lambda iso: iso.abundance).mass
+        _MONO_MASS[symbol] = mass
+    return mass
 
-    cdef readonly object _elements     # dict or None
-    cdef readonly object _symbols      # list/tuple of str or None
-    cdef readonly object _counts       # list/tuple of int or None
-    cdef readonly int _charge
-    cdef readonly double _monoisotopic_mass
-    cdef object _formula_str           # cached str, built lazily
-    cdef object _empirical_str         # cached str, built lazily
 
-    def __init__(
-        self,
-        elements=None,
-        int charge=0,
-        double monoisotopic_mass=0.0,
-        symbols=None,
-        counts=None,
-    ):
-        if elements is not None and (symbols is not None or counts is not None):
+def parse_formula(str text):
+    """
+    Parse a formula string into ({symbol: count}, charge).
+
+    Accepts plain formulae ("C6H12O6", "CH3COOH"), bracketed charges
+    ("[C6H13O6]+", "[C6H14O6]2+") and trailing signs ("C6H13O6+", "C6H14O6++").
+    Repeated elements are summed.
+
+    Raises:
+        ValueError: On anything else (parentheses, isotope labels, unknown
+            element symbols).
+    """
+    body = text.strip()
+    charge = 0
+    m = _BRACKETED.fullmatch(body)
+    if m:
+        body = m.group(1)
+        charge = (int(m.group(2)) if m.group(2) else 1) * (1 if m.group(3) == '+' else -1)
+    else:
+        m = _TRAILING_SIGNS.fullmatch(body)
+        if m and len(set(m.group(2))) == 1:
+            body = m.group(1)
+            charge = len(m.group(2)) * (1 if m.group(2)[0] == '+' else -1)
+
+    # shortcut: no parentheses/hydrate dots/isotope labels; add them if real inputs need it
+    if not _BODY.fullmatch(body):
+        raise ValueError(f"Cannot parse formula {text!r}")
+
+    counts = {}
+    for symbol, n in _TOKEN.findall(body):
+        if symbol not in ELEMENTS:
+            raise ValueError(f"Unknown element {symbol!r} in formula {text!r}")
+        counts[symbol] = counts.get(symbol, 0) + (int(n) if n else 1)
+    return {s: c for s, c in counts.items() if c}, charge
+
+
+def _hill_key(symbol):
+    return (0,) if symbol == 'C' else (1,) if symbol == 'H' else (2, symbol)
+
+
+cdef class Formula:
+    """
+    A molecular formula: element counts, charge, monoisotopic mass.
+
+    Example:
+        >>> Formula("C6H12O6").monoisotopic_mass
+        180.0633881...
+        >>> Formula("[C6H13O6]+").counts
+        {'C': 6, 'H': 13, 'O': 6}
+        >>> Formula("C6H12O6") == Formula({"C": 6, "H": 12, "O": 6})
+        True
+    """
+
+    cdef object _symbols               # sequence of str
+    cdef object _counts                # sequence of int, aligned to _symbols (may hold zeros)
+    cdef readonly int charge
+    cdef readonly double monoisotopic_mass
+    cdef object _formula_str           # cached Hill string
+    cdef object _counts_dict           # cached {symbol: count}, nonzero only
+
+    def __init__(self, formula='', charge=None):
+        """
+        Args:
+            formula: A formula string (see `parse_formula`) or a
+                {symbol: count} dict.
+            charge: Charge of the species. Required to agree with any charge
+                written in the string.
+        """
+        if isinstance(formula, str):
+            counts, parsed_charge = parse_formula(formula)
+        else:
+            counts = {s: int(c) for s, c in formula.items() if c}
+            for s, c in counts.items():
+                if s not in ELEMENTS:
+                    raise ValueError(f"Unknown element {s!r}")
+                if c < 0:
+                    raise ValueError(f"Negative count for {s!r}: {c}")
+            parsed_charge = 0
+
+        if charge is None:
+            charge = parsed_charge
+        elif parsed_charge and parsed_charge != charge:
             raise ValueError(
-                "Provide either `elements` or (`symbols`, `counts`), not both."
+                f"charge={charge} disagrees with the charge written in {formula!r}"
             )
 
-        if elements is None:
-            if symbols is None and counts is None:
-                elements = {}
-            elif symbols is None or counts is None:
-                raise ValueError(
-                    "When `elements` is None, both `symbols` and `counts` are required."
-                )
-            elif len(symbols) != len(counts):
-                raise ValueError(
-                    f"`symbols` and `counts` must have same length; got "
-                    f"{len(symbols)} and {len(counts)}"
-                )
-
-        self._elements = elements
-        self._symbols = symbols
-        self._counts = counts
-        self._charge = charge
-        self._monoisotopic_mass = monoisotopic_mass
+        self._symbols = tuple(counts)
+        self._counts = tuple(counts.values())
+        self._counts_dict = counts
+        self.charge = charge
+        self.monoisotopic_mass = _mass_of(self._symbols, self._counts, charge)
         self._formula_str = None
-        self._empirical_str = None
 
     @staticmethod
-    def from_counts(
-        symbols,
-        counts,
-        int charge=0,
-        double monoisotopic_mass=0.0,
-    ):
+    def from_counts(symbols, counts, int charge=0, monoisotopic_mass=None):
         """
         Construct from parallel symbols/counts with minimal overhead.
 
-        This is intended for trusted hot paths (e.g. FormulaFinder) where
-        symbols/counts shape is already validated upstream.
+        For trusted hot paths (the decomposition kernel's output): inputs are
+        not validated. `counts` may contain zeros. If `monoisotopic_mass` is
+        omitted it is computed.
         """
-        cdef LightFormula obj = LightFormula.__new__(LightFormula)
-        obj._elements = None
+        cdef Formula obj = Formula.__new__(Formula)
         obj._symbols = symbols
         obj._counts = counts
-        obj._charge = charge
-        obj._monoisotopic_mass = monoisotopic_mass
+        obj._counts_dict = None
+        obj.charge = charge
+        obj.monoisotopic_mass = (
+            _mass_of(symbols, counts, charge)
+            if monoisotopic_mass is None else monoisotopic_mass
+        )
         obj._formula_str = None
-        obj._empirical_str = None
         return obj
 
-    # ------------------------------------------------------------------
-    # Properties matching molmass.Formula interface
-    # ------------------------------------------------------------------
+    @property
+    def counts(self):
+        """{symbol: count} for every element present. Do not mutate."""
+        if self._counts_dict is None:
+            self._counts_dict = {
+                s: c for s, c in zip(self._symbols, self._counts) if c
+            }
+        return self._counts_dict
 
     @property
     def formula(self):
-        """Hill-notation formula string (C first, H second, rest alphabetical),
-        with charge notation matching molmass conventions."""
+        """Hill-notation string, charge in brackets: 'C6H12O6', '[C6H13O6]+'."""
         if self._formula_str is None:
-            self._formula_str = self._build_formula_str()
+            counts = self.counts
+            base = ''.join(
+                s if counts[s] == 1 else f'{s}{counts[s]}'
+                for s in sorted(counts, key=_hill_key)
+            )
+            if self.charge == 0:
+                self._formula_str = base
+            else:
+                sign = '+' if self.charge > 0 else '-'
+                z = abs(self.charge)
+                self._formula_str = f'[{base}]{sign}' if z == 1 else f'[{base}]{z}{sign}'
         return self._formula_str
 
-    @property
-    def monoisotopic_mass(self):
-        return self._monoisotopic_mass
-
-    @property
-    def charge(self):
-        return self._charge
-
-    @property
-    def empirical(self):
-        """Empirical (simplest ratio) formula string."""
-        if self._empirical_str is not None:
-            return self._empirical_str
-        self._empirical_str = self._build_empirical_str()
-        return self._empirical_str
-
-    cdef str _build_empirical_str(self):
-        """Build empirical formula string (cached via property)."""
-        cdef dict nonzero = {}
-        cdef list items = self._nonzero_items()
-        cdef int i, cnt, g_val
-        for i in range(len(items)):
-            sym, cnt = items[i]
-            nonzero[sym] = cnt
-        if not nonzero:
-            return ''
-        g_val = reduce(gcd, nonzero.values())
-        reduced = {s: c // g_val for s, c in nonzero.items()}
-        cdef list parts = []
-        sorted_symbols = sorted(
-            reduced,
-            key=lambda s: (0,) if s == 'C' else (1,) if s == 'H' else (2, s),
-        )
-        for sym in sorted_symbols:
-            cnt = reduced[sym]
-            parts.append(sym if cnt == 1 else f'{sym}{cnt}')
-        return ''.join(parts)
-
-    @property
-    def atoms(self):
-        """Total number of atoms."""
-        cdef int total = 0
-        cdef list items = self._nonzero_items()
-        cdef int i
-        for i in range(len(items)):
-            total += <int>items[i][1]
-        return total
-
-    @property
-    def nominal_mass(self):
-        """Nominal (integer) mass — sum of most abundant isotope masses rounded."""
-        cdef int total = 0
-        cdef list items = self._nonzero_items()
-        cdef int i, count
-        for i in range(len(items)):
-            symbol = items[i][0]
-            count = items[i][1]
-            elem = ELEMENTS[symbol]
-            total += round(elem.isotopes[
-                max(elem.isotopes, key=lambda k: elem.isotopes[k].abundance)
-            ].mass) * count
-        return total
-
-    # ------------------------------------------------------------------
-    # Composition — molmass-compatible
-    # ------------------------------------------------------------------
-
-    def composition(self):
-        """Build a molmass.Composition matching Formula.composition() output."""
-        cdef list nonzero_items = self._nonzero_items()
-        cdef double total_mass = 0.0
-        cdef int i, count
-        cdef double mass_val, fraction
-
-        for i in range(len(nonzero_items)):
-            symbol = nonzero_items[i][0]
-            count = nonzero_items[i][1]
-            total_mass += ELEMENTS[symbol].mass * count
-
-        cdef list comp_items = []
-        for i in range(len(nonzero_items)):
-            symbol = nonzero_items[i][0]
-            count = nonzero_items[i][1]
-            mass_val = ELEMENTS[symbol].mass * count
-            fraction = mass_val / total_mass if total_mass > 0 else 0.0
-            comp_items.append((symbol, count, mass_val, fraction))
-
-        if self._charge != 0:
-            comp_items.append(('e-', -self._charge, 0.0, 0.0))
-
-        return Composition(comp_items)
-
-    # ------------------------------------------------------------------
-    # Escape hatch
-    # ------------------------------------------------------------------
-
-    def to_formula(self):
-        """Convert to a real molmass.Formula."""
-        return Formula(self.formula)
-
-    # ------------------------------------------------------------------
-    # Arithmetic
-    # ------------------------------------------------------------------
-
     def __add__(self, other):
-        if isinstance(other, LightFormula):
-            merged = {}
-            for item in self._nonzero_items():
-                merged[item[0]] = item[1]
-            for item in (<LightFormula>other)._nonzero_items():
-                merged[item[0]] = merged.get(item[0], 0) + item[1]
-            return LightFormula(
-                elements=merged,
-                charge=self._charge + (<LightFormula>other)._charge,
-                monoisotopic_mass=self._monoisotopic_mass + (<LightFormula>other)._monoisotopic_mass,
-            )
+        if not isinstance(other, Formula):
+            return NotImplemented
+        merged = dict(self.counts)
+        for s, c in (<Formula>other).counts.items():
+            merged[s] = merged.get(s, 0) + c
+        return Formula.from_counts(
+            tuple(merged), tuple(merged.values()),
+            self.charge + (<Formula>other).charge,
+            self.monoisotopic_mass + (<Formula>other).monoisotopic_mass,
+        )
 
-        if isinstance(other, Formula):
-            merged = {}
-            for item in self._nonzero_items():
-                merged[item[0]] = item[1]
-            for sym, comp_item in other.composition().items():
-                if sym == '' or sym == 'e-':
-                    continue
-                merged[sym] = merged.get(sym, 0) + comp_item.count
-            return LightFormula(
-                elements=merged,
-                charge=self._charge + other.charge,
-                monoisotopic_mass=self._monoisotopic_mass + other.monoisotopic_mass,
-            )
+    def __eq__(self, other):
+        if not isinstance(other, Formula):
+            return NotImplemented
+        return self.charge == (<Formula>other).charge and self.counts == (<Formula>other).counts
 
-        return NotImplemented
-
-    def __radd__(self, other):
-        if isinstance(other, Formula):
-            return self.__add__(other)
-        return NotImplemented
-
-    # ------------------------------------------------------------------
-    # String representations
-    # ------------------------------------------------------------------
+    def __hash__(self):
+        return hash((frozenset(self.counts.items()), self.charge))
 
     def __str__(self):
         return self.formula
 
     def __repr__(self):
-        return f"LightFormula('{self.formula}')"
+        return f"Formula('{self.formula}')"
 
-    # ------------------------------------------------------------------
-    # Internal helpers
-    # ------------------------------------------------------------------
+    def __reduce__(self):
+        return (Formula, (dict(self.counts), self.charge))
 
-    cdef list _nonzero_items(self):
-        """Return list of (symbol, count) tuples for non-zero elements."""
-        cdef list result = []
-        cdef int i, count
 
-        if self._elements is not None:
-            for symbol, count in (<dict>self._elements).items():
-                if count > 0:
-                    result.append((symbol, count))
-            return result
-
-        if self._symbols is not None and self._counts is not None:
-            for i in range(len(self._symbols)):
-                count = self._counts[i]
-                if count > 0:
-                    result.append((self._symbols[i], count))
-
-        return result
-
-    cdef str _build_formula_str(self):
-        """Build Hill-notation string with molmass-style charge notation."""
-        cdef list items = self._nonzero_items()
-        cdef dict nonzero = {}
-        cdef int i, cnt, abs_charge
-
-        for i in range(len(items)):
-            nonzero[items[i][0]] = items[i][1]
-
-        sorted_symbols = sorted(
-            nonzero,
-            key=lambda s: (0,) if s == 'C' else (1,) if s == 'H' else (2, s),
-        )
-
-        cdef list parts = []
-        for sym in sorted_symbols:
-            cnt = nonzero[sym]
-            if cnt == 1:
-                parts.append(sym)
-            else:
-                parts.append(f'{sym}{cnt}')
-
-        cdef str base = ''.join(parts)
-
-        if self._charge == 0:
-            return base
-
-        sign = '+' if self._charge > 0 else '-'
-        abs_charge = abs(self._charge)
-        if abs_charge == 1:
-            return f'[{base}]{sign}'
-        return f'[{base}]{abs_charge}{sign}'
-
-    def _iter_nonzero_items(self):
-        """Generator version for compatibility."""
-        cdef list items = self._nonzero_items()
-        cdef int i
-        for i in range(len(items)):
-            yield items[i]
+def _mass_of(symbols, counts, int charge):
+    cdef double mass = 0.0
+    for s, c in zip(symbols, counts):
+        if c:
+            mass += element_mass(s) * c
+    return mass - charge * ELECTRON_MASS

@@ -5,9 +5,7 @@ the chemical prior GMM
 from __future__ import annotations
 
 import numpy as np
-from molmass import Formula
-
-from find_mfs.core._light_formula import LightFormula
+from ..core._formula import Formula
 
 # Feature layout (order matters, must match featurize_formula() )
 RATIO_FEATURES = ('H', 'O')                    # X/C ratio
@@ -46,13 +44,13 @@ def _rdbe(
 
 
 def featurize_formula(
-        formula: Formula | LightFormula
+        formula: Formula
 ) -> np.ndarray | None:
     """
-    Convert molmass Formula object into GMM feature vector
+    Convert a Formula into a GMM feature vector
     Returns None if the formula has no carbon (can't compute ratios).
     """
-    elem_counts = _get_element_counts(formula)
+    elem_counts = formula.counts
     c_count = elem_counts.get('C', 0)
     if c_count == 0:
         return None
@@ -102,21 +100,3 @@ def split_matrix_by_halogen(
         feature_matrix[~halo_mask],
         feature_matrix[halo_mask],
     )
-
-
-def _get_element_counts(
-        formula: Formula | LightFormula,
-) -> dict[str, int]:
-    """
-    Extract element counts from a Formula or LightFormula
-    """
-    counts: dict[str, int] = {}
-    comp = formula.composition()
-    for symbol, item in comp.items():
-        if symbol == '' or symbol == 'e-':
-            continue
-        if item.count > 0:
-            counts[symbol] = item.count
-    return counts
-
-

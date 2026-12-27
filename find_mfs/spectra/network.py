@@ -23,7 +23,8 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from .grouping import GroupedSpectrum
-from .ions import IonType, ION_VOCAB
+from ..core.ion import Ion
+from .ions import ION_VOCAB
 
 
 @dataclass(slots=True)
@@ -31,35 +32,23 @@ class Solution:
     """Result of resolving one base group's adduct via the MDN."""
     base_gid: int
     M: float                          # resolved analyte neutral mass
-    base_ion: IonType                 # winning ion type for the base group
-    near_tie_ions: list[IonType]      # base ion types within the tie margin (winner first)
+    base_ion: Ion                     # winning ion for the base group
+    near_tie_ions: list[Ion]          # base ions within the tie margin (winner first)
     score: float
-    assignments: dict[int, IonType] = field(default_factory=dict)  # gid -> ion type
-
-    def candidate_adducts(self) -> list[tuple[str | None, int]]:
-        """
-        `(adduct, charge)` pairs for the base group, best first, shaped for
-        `normalize_adducts`. Deduplicated on (adduct, charge).
-        """
-        out: list[tuple[str | None, int]] = []
-        for ion in self.near_tie_ions:
-            pair = (ion.adduct_str, ion.charge)
-            if pair not in out:
-                out.append(pair)
-        return out
+    assignments: dict[int, Ion] = field(default_factory=dict)  # gid -> ion
 
 
 def solve_for_base(
     grouped: GroupedSpectrum,
     base_gid: int,
-    vocab: list[IonType] = ION_VOCAB,
+    vocab: dict[Ion, float] = ION_VOCAB,
     *,
     tol_da: float = 0.005,
     tol_ppm: float = 5.0,
     tie_margin: float = 0.05,
     intensity_weight: float = 1.0,
     write_back: bool = True,
-    base_ion: IonType | None = None,
+    base_ion: Ion | None = None,
 ) -> Solution:
     """
     Resolve the base group's adduct/charge and the analyte's neutral mass M.
@@ -84,15 +73,16 @@ def solve_for_base(
     D = grouped.deconv_mass                      # (n_groups,)
     group_charge = grouped.charge                # (n_groups,)
     n_groups = grouped.n_groups
-    priors = np.array([ion.prior for ion in vocab], dtype=np.float64)
+    ions = list(vocab)
+    priors = np.array(list(vocab.values()), dtype=np.float64)
 
     # cand_M[g, k] = neutral mass if group g is ion type k. Only ion types whose
     # charge matches the group's inferred charge are considered -- the isotope
     # spacing already fixed the charge, so a z=1 envelope must not be reinterpreted
     # as a z=2 ion (and vice versa). Mismatches stay NaN and never match.
-    cand_M = np.full((n_groups, len(vocab)), np.nan, dtype=np.float64)
-    for k, ion in enumerate(vocab):
-        rows = group_charge == ion.charge
+    cand_M = np.full((n_groups, len(ions)), np.nan, dtype=np.float64)
+    for k, ion in enumerate(ions):
+        rows = group_charge == abs(ion.charge)
         cand_M[rows, k] = (D[rows] - ion.offset) / ion.n
 
     # Per-group intensity weight: base-peak-relative apex intensity, raised to
@@ -121,30 +111,30 @@ def solve_for_base(
     # or just the anchored one.
     hyps = []  # (score, base ion, m_base, assign)
     if base_ion is not None:
-        m_base = base_ion.neutral_mass(D[base_gid])
+        m_base = (D[base_gid] - base_ion.offset) / base_ion.n
         score, assign = support_for(m_base)
         hyps.append((score, base_ion, m_base, assign))
-    for k_base in range(len(vocab) if base_ion is None else 0):
+    for k_base in range(len(ions) if base_ion is None else 0):
         m_base = cand_M[base_gid, k_base]
         if np.isnan(m_base):
             continue
         score, assign = support_for(m_base)
-        hyps.append((score, vocab[k_base], m_base, assign))
+        hyps.append((score, ions[k_base], m_base, assign))
 
     # Prefer higher score, then break ties toward simpler ions (lower multiplicity,
     # then lower charge) so equivalent readings don't surface as odd labels.
-    hyps.sort(key=lambda h: (h[0], -h[1].n, -h[1].charge), reverse=True)
+    hyps.sort(key=lambda h: (h[0], -h[1].n, -abs(h[1].charge)), reverse=True)
     best_score, winner_ion, best_M, best_assign = hyps[0]
 
     # Near-ties: distinct-M hypotheses whose score is within the margin.
-    near_tie_ions: list[IonType] = [winner_ion]
+    near_tie_ions: list[Ion] = [winner_ion]
     tol_M = max(tol_da, best_M * tol_ppm * 1e-6)
     for score, ion, m, _ in hyps[1:]:
         if score >= best_score * (1.0 - tie_margin) and abs(m - best_M) > tol_M:
             if ion not in near_tie_ions:
                 near_tie_ions.append(ion)
 
-    assignments = {g: vocab[k] for g, k in best_assign.items()}
+    assignments = {g: ions[k] for g, k in best_assign.items()}
     assignments[base_gid] = winner_ion   # an anchor needn't be in vocab / charge-consistent
 
     if write_back:

@@ -1,5 +1,5 @@
 """
-Tests for annotate_precursor(): precursor -> ranked (formula, adduct).
+Tests for annotate() given the precursor envelope + ion, or no MS1 at all.
 
 Exercises the paths MzKit depends on:
   1. count constraints defining the element set
@@ -15,9 +15,12 @@ the intact [M+H]+ (356.0126) is the base peak inside the spectrum.
 from pathlib import Path
 
 import pytest
-from molmass import Formula
+from find_mfs import Formula
 
-from find_mfs import annotate_precursor, FormulaScorer
+import inspect
+from dataclasses import fields
+
+from find_mfs import AnnotateCtx, DEFAULT_IONS, FormulaScorer, Ion, annotate
 from find_mfs.annotate import resolve_search_bounds
 from find_mfs.spectra import read_mgf, to_spec_arr
 from find_mfs.spectra.envelopes import SpectrumArray
@@ -35,7 +38,7 @@ def _canon(s: str) -> str:
 
 def _rank_of_true(results) -> int | None:
     """0-based rank of the true formula in a sorted results set, else None."""
-    for i, c in enumerate(results.candidates):
+    for i, c in enumerate(results):
         if _canon(c.formula.formula) == TRUE:
             return i
     return None
@@ -93,22 +96,60 @@ def test_resolve_bounds_rejects_bad_constraints(kwargs, match):
         resolve_search_bounds(halogenated=True, **kwargs)
 
 
-def test_counts_passed_via_finder_kwargs_are_rejected():
-    with pytest.raises(TypeError, match="directly"):
-        annotate_precursor(
-            MH_PRECURSOR, adducts="H", finder_kwargs={"max_counts": "C*H*"},
-        )
+# --- the parameter bundle ---------------------------------------------------
+
+DATA_ARGS = ('ms1', 'ms2', 'precursor_mz', 'ion', 'scorer')
+
+
+def test_signature_matches_ctx():
+    """Every annotate() knob is an AnnotateCtx field, in order, with its default."""
+    params = inspect.signature(annotate).parameters
+    knobs = [p for p in params if p not in DATA_ARGS]
+    assert knobs == [f.name for f in fields(AnnotateCtx)]
+    defaults = AnnotateCtx()
+    for name in knobs:
+        assert params[name].default == getattr(defaults, name), name
+
+
+def test_ctx_records_what_was_asked():
+    ann = annotate(precursor_mz=MH_PRECURSOR, ion="[M+H]+", ppm=3.0,
+                   max_counts="C*H*N*O*S*Cl*", halogen_cap="Cl2")
+    assert ann.ctx.ppm == 3.0
+    assert ann.ctx.max_counts == "C*H*N*O*S*Cl*"
+    assert ann.ctx.halogen_cap == "Cl2"
+    assert ann.ctx.ions == DEFAULT_IONS
+    with pytest.raises(Exception):
+        ann.ctx.ppm = 1.0                      # frozen
+
+
+def test_needs_ms1_or_precursor():
+    with pytest.raises(ValueError, match="ms1 or precursor_mz"):
+        annotate()
+
+
+def test_without_ms1_searches_every_default_ion():
+    ann = annotate(precursor_mz=MH_PRECURSOR, max_counts="C*H*N*O*S*Cl*")
+    assert set(ann.candidates.ions) <= set(DEFAULT_IONS)
+    assert len(ann.candidates.ions) > 1
+    assert ann.ion is None and ann.M is None and ann.halogen_detected is None
+    assert _rank_of_true(ann.candidates) is not None
+
+
+def test_without_ms1_given_ion():
+    ann = annotate(precursor_mz=MH_PRECURSOR, ion="[M+H]+", max_counts="C*H*N*O*S*Cl*")
+    assert ann.candidates.ions == [Ion("[M+H]+")]
+    assert abs(ann.M - 355.005) < 0.01
 
 
 def test_max_counts_alone_reaches_halogen_formula(spectrum):
     """No separate element set: naming Cl in max_counts is enough to search it."""
-    hits = annotate_precursor(
-        MH_PRECURSOR, adducts="H", max_counts="C*H*N*O*S*Cl*", error_ppm=5.0,
-        ms1_peaks=_crop(spectrum, 355.5, 361.0),
+    hits = annotate(
+        precursor_mz=MH_PRECURSOR, ion="[M+H]+", max_counts="C*H*N*O*S*Cl*", ppm=5.0,
+        ms1=_crop(spectrum, 355.5, 361.0),
     )
-    assert _rank_of_true(hits) is not None
-    assert hits.query_params["elements"] == "CHNOSCl"
-    assert hits.query_params["halogen_detected"] is None   # detection not asked for
+    assert _rank_of_true(hits.candidates) is not None
+    assert hits.elements == "CHNOSCl"
+    assert hits.halogen_detected is True    # reported even without halogen_cap
 
 
 # --- halogen_cap --------------------------------------------------------------
@@ -117,46 +158,46 @@ def test_halogen_cap_widens_constrained_search(spectrum):
     """The [M+H]+ Cl2 envelope must widen a halogen-free max_counts, so the true
     dichlorinated formula becomes reachable. This is the case that used to be a
     silent no-op: widening the element set while max_counts capped Cl/Br at 0."""
-    hits = annotate_precursor(
-        MH_PRECURSOR, adducts="H", max_counts="C*H*N*O*P0S2", error_ppm=5.0,
-        halogen_cap="Cl4Br3", ms1_peaks=_crop(spectrum, 355.5, 361.0),
+    hits = annotate(
+        precursor_mz=MH_PRECURSOR, ion="[M+H]+", max_counts="C*H*N*O*P0S2", ppm=5.0,
+        halogen_cap="Cl4Br3", ms1=_crop(spectrum, 355.5, 361.0),
     )
-    assert hits.query_params["halogen_detected"] is True
-    assert hits.query_params["max_counts"]["Cl"] == 4
-    assert _rank_of_true(hits) is not None, "true Cl2 formula not among candidates"
+    assert hits.halogen_detected is True
+    assert hits.candidates.query_params["max_counts"]["Cl"] == 4
+    assert _rank_of_true(hits.candidates) is not None, "true Cl2 formula not among candidates"
 
 
 def test_halogen_cap_is_a_real_cap(spectrum):
     """A cap below the true Cl count must exclude the true formula."""
-    hits = annotate_precursor(
-        MH_PRECURSOR, adducts="H", max_counts="C*H*N*O*P0S2", error_ppm=5.0,
-        halogen_cap="Cl1Br1", ms1_peaks=_crop(spectrum, 355.5, 361.0),
+    hits = annotate(
+        precursor_mz=MH_PRECURSOR, ion="[M+H]+", max_counts="C*H*N*O*P0S2", ppm=5.0,
+        halogen_cap="Cl1Br1", ms1=_crop(spectrum, 355.5, 361.0),
     )
-    assert hits.query_params["halogen_detected"] is True
-    assert _rank_of_true(hits) is None
+    assert hits.halogen_detected is True
+    assert _rank_of_true(hits.candidates) is None
 
 
 def test_no_halogen_cap_cannot_reach_halogen_formula(spectrum):
     """Control: CHNOPS-only decomposition can't contain Cl, so the true formula
     is absent -- proving the hit above came from widening, not coincidence."""
-    hits = annotate_precursor(
-        MH_PRECURSOR, adducts="H", error_ppm=5.0,
-        ms1_peaks=_crop(spectrum, 355.5, 361.0),
+    hits = annotate(
+        precursor_mz=MH_PRECURSOR, ion="[M+H]+", ppm=5.0,
+        ms1=_crop(spectrum, 355.5, 361.0),
     )
-    assert hits.query_params["halogen_detected"] is None
-    assert _rank_of_true(hits) is None
+    assert hits.elements == "CHNOPS"
+    assert _rank_of_true(hits.candidates) is None
     assert all("Cl" not in c.formula.formula for c in hits.candidates)
 
 
 def test_halogen_cap_noop_on_clean_envelope():
     """A monoisotopic-only envelope (no M+2 zig-zag) must NOT widen."""
     clean = to_spec_arr([356.0126, 357.016], [1.0, 0.13])
-    hits = annotate_precursor(
-        MH_PRECURSOR, adducts="H", error_ppm=5.0,
-        halogen_cap="Cl4Br3", ms1_peaks=clean,
+    hits = annotate(
+        precursor_mz=MH_PRECURSOR, ion="[M+H]+", ppm=5.0,
+        halogen_cap="Cl4Br3", ms1=clean,
     )
-    assert hits.query_params["halogen_detected"] is False
-    assert hits.query_params["elements"] == "CHNOPS"
+    assert hits.halogen_detected is False
+    assert hits.elements == "CHNOPS"
     assert all("Cl" not in c.formula.formula for c in hits.candidates)
 
 
@@ -171,13 +212,13 @@ def test_ms2_reranks_toward_true_formula(spectrum):
     Fragments (< precursor) drive MistNet; halogens in the element set so the
     true formula is a candidate."""
     common = dict(
-        adducts="H", max_counts="C*H*N*O*P*S*F*Cl*Br*I*", error_ppm=5.0,
-        ms1_peaks=_crop(spectrum, 355.5, 361.0),
-        ms2_peaks=_crop(spectrum, 50.0, 355.0),
+        ion="[M+H]+", max_counts="C*H*N*O*P*S*F*Cl*Br*I*", ppm=5.0,
+        ms1=_crop(spectrum, 355.5, 361.0),
+        ms2=_crop(spectrum, 50.0, 355.0),
         scorer=FormulaScorer().with_ms2(ARTIFACT),
     )
-    on = annotate_precursor(MH_PRECURSOR, ms2_weight=5.0, **common)
-    off = annotate_precursor(MH_PRECURSOR, ms2_weight=0.0, **common)
+    on = annotate(precursor_mz=MH_PRECURSOR, ms2_weight=5.0, **common).candidates
+    off = annotate(precursor_mz=MH_PRECURSOR, ms2_weight=0.0, **common).candidates
 
     r_on, r_off = _rank_of_true(on), _rank_of_true(off)
     assert r_on is not None and r_off is not None
@@ -190,11 +231,11 @@ def test_doubly_charged_precursor_is_searched_at_its_charge():
     from find_mfs import get_isotope_envelope
     ion = Formula("[C33H40N2O9H2]2+")            # reserpine + 2H
     env = get_isotope_envelope(ion, mz_tolerance=0.01, threshold=0.01)
-    hits = annotate_precursor(
-        float(env[0, 0]), adducts=[("H2", 2)], ms1_peaks=to_spec_arr(env[:, 0], env[:, 1]),
-        max_counts="C40H60N5O12", error_ppm=3.0,
+    hits = annotate(
+        precursor_mz=float(env[0, 0]), ion="[M+2H]2+", ms1=to_spec_arr(env[:, 0], env[:, 1]),
+        max_counts="C40H60N5O12", ppm=3.0,
     )
-    top = hits[0]
+    top = hits.candidates[0]
     assert top.formula.formula == "C33H40N2O9" and top.ion_formula.charge == 2
     assert abs(top.error_ppm) < 0.05
     assert top.iso_loglik > -1

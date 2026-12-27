@@ -3,7 +3,7 @@ Tests for isotope envelope functionality.
 """
 
 import numpy as np
-from molmass import Formula
+from find_mfs import Formula
 from find_mfs.isotopes.envelope import get_isotope_envelope
 from find_mfs.spectra import to_spec_arr
 

@@ -29,11 +29,10 @@ from __future__ import annotations
 import math
 
 import numpy as np
-from molmass import Formula
 from scipy.stats import chi2
 
 from ..isotopes.envelope import get_isotope_envelope
-from ..core.light_formula import LightFormula
+from ..core._formula import Formula
 
 # --- floors / thresholds ------------------------------------------------------
 _MIN_REL_INT = 0.02          # predicted peaks below 2% rel are ignored when scoring
@@ -154,7 +153,7 @@ def mass_loglik(
 
 
 def isotope_loglik(
-    ion_formula: Formula | LightFormula | None,
+    ion_formula: Formula | None,
     ms1_peaks: np.ndarray,
     *,
     ppm: float = 5.0,

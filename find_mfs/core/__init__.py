@@ -1,14 +1,16 @@
 """
-Contains core mass decomposition functions
+Core types: Formula, Ion, FormulaFinder (mass decomposition), FormulaSearchResults.
 """
-
-from .decomposer import MassDecomposer
-from .finder import FormulaFinder, FormulaCandidate
-from .results import FormulaSearchResults
+from ._formula import Formula
+from .finder import FormulaFinder, get_finder
+from .ion import Ion
+from .results import FormulaCandidate, FormulaSearchResults
 
 __all__ = [
-    "MassDecomposer",
-    "FormulaFinder",
+    "Formula",
     "FormulaCandidate",
+    "FormulaFinder",
     "FormulaSearchResults",
+    "Ion",
+    "get_finder",
 ]

@@ -15,10 +15,9 @@ from pathlib import Path
 from typing import Literal, TypedDict
 
 import numpy as np
-from molmass import Formula
 from sklearn.mixture import GaussianMixture
 
-from ..core.light_formula import LightFormula
+from ..core._formula import Formula
 from .featurization import (
     featurize_formula, contains_halogen, split_matrix_by_halogen
 )
@@ -46,7 +45,7 @@ class GmmParams(TypedDict):
 #### INFERENCE ####
 def log_prior(
         gmm_params: GmmParams,
-        formula: Formula | LightFormula,
+        formula: Formula,
         strength: float = 1.0,
         softness: float = 1.0,
 ) -> float:
@@ -65,7 +64,7 @@ def log_prior(
 
     Args:
         gmm_params:
-        formula: A molmass.Formula or LightFormula instance.
+        formula: A Formula.
         softness: penalty slope in nats per nat of log-density below tau
             (default 1.0)
         strength: transition width in units of the class's density.
@@ -98,7 +97,7 @@ def log_prior(
 
 def batch_log_prior(
         gmm_params: GmmParams,
-        formulae: list[Formula | LightFormula],
+        formulae: list[Formula],
         strength: float = 1.0,
         softness: float = 1.0,
 ) -> np.ndarray:

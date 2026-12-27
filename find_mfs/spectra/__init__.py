@@ -16,7 +16,7 @@ from .envelopes import find_isotope_envelopes, find_peaks_by_spacing
 from .grouping import GroupedSpectrum, NoiseThreshold, group_signals
 
 # Ion-type vocabulary (adduct model / MDN tuning knob)
-from .ions import IonType, ION_VOCAB, deconv_mass
+from .ions import ION_VOCAB, deconv_mass
 
 # Mass-difference network
 from .network import Solution, solve_for_base
@@ -43,7 +43,6 @@ __all__ = [
     "NoiseThreshold",
     "group_signals",
     # Ions
-    "IonType",
     "ION_VOCAB",
     "deconv_mass",
     # Network

@@ -6,7 +6,7 @@ properties that make sharing safe are worth pinning:
 
 * different spellings of the same element set must resolve to one instance
 * different element sets must not collide
-* symbol order must stay canonical, because callers index into `_symbols`
+* symbol order must stay canonical, because callers index into `symbols`
 """
 
 import time
@@ -39,10 +39,8 @@ def test_multi_character_elements_parse_correctly():
 
 @pytest.mark.parametrize("elements", ["CHNOPS", "CHNOPSFClBrI"])
 def test_symbol_order_matches_direct_construction(elements):
-    """Callers align count vectors to `_symbols`; the cache must not reorder it."""
-    direct = FormulaFinder(elements)
-    assert [str(s) for s in get_finder(elements)._symbols] == \
-           [str(s) for s in direct._symbols]
+    """Callers align count vectors to `symbols`; the cache must not reorder it."""
+    assert get_finder(elements).symbols == FormulaFinder(elements).symbols
 
 
 def test_cached_lookup_is_cheap():
@@ -60,11 +58,11 @@ def test_find_chnops_uses_the_shared_finder():
     from find_mfs import find_chnops
 
     get_finder.cache_clear()
-    find_chnops(mass=180.0634, charge=0, error_ppm=5.0)
+    find_chnops(180.0634, ppm=5.0)
 
     assert get_finder.cache_info().currsize == 1
     # A second query must reuse the cached entry rather than adding one.
-    find_chnops(mass=200.0470, charge=0, error_ppm=5.0)
+    find_chnops(200.0470, ppm=5.0)
     assert get_finder.cache_info().currsize == 1
 
 

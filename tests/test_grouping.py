@@ -8,7 +8,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from molmass import Formula
+from find_mfs import Formula
 
 from find_mfs.isotopes.envelope import get_isotope_envelope
 from find_mfs.spectra import read_mgf

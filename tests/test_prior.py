@@ -1,10 +1,10 @@
 """Tests for the FormulaScorer scoring module."""
 import numpy as np
 import pytest
-from molmass import Formula
 
 from find_mfs import FormulaScorer, FormulaFinder, FormulaSearchResults
-from find_mfs.core.finder import FormulaCandidate
+from find_mfs import Formula
+from tests.helpers import make_results
 from find_mfs.scoring import chem_prior
 from find_mfs.spectra import to_spec_arr
 
@@ -110,15 +110,11 @@ class TestChemLogPrior:
             assert isinstance(score, float)
             assert np.isfinite(score)
 
-    def test_works_with_light_formula(self, scorer):
-        """Should work with LightFormula via duck typing."""
-        from find_mfs.core.light_formula import LightFormula
-        lf = LightFormula(
-            elements={'C': 6, 'H': 12, 'O': 6},
-            charge=0,
-            monoisotopic_mass=180.063,
-        )
-        score = scorer.log_prior(lf)
+    def test_works_with_from_counts_formula(self, scorer):
+        """Formulae built by the finder's fast path score like parsed ones."""
+        f = Formula.from_counts(['C', 'H', 'N', 'O'], [6, 12, 0, 6], 0, 180.063)
+        score = scorer.log_prior(f)
+        assert score == scorer.log_prior(Formula("C6H12O6"))
         assert isinstance(score, float)
         assert np.isfinite(score)
 
@@ -135,25 +131,7 @@ class TestScore:
     @pytest.fixture
     def results(self):
         """Create a small FormulaSearchResults for testing (no MS1 envelope)."""
-        candidates = [
-            FormulaCandidate(
-                formula=Formula("C6H12O6"),
-                error_ppm=1.0,
-                error_da=0.0001,
-                rdbe=1.0,
-            ),
-            FormulaCandidate(
-                formula=Formula("C2H8N4O2S2"),
-                error_ppm=2.0,
-                error_da=0.0002,
-                rdbe=1.0,
-            ),
-        ]
-        return FormulaSearchResults(
-            candidates=candidates,
-            query_mass=180.063,
-            query_params={'mass': 180.063},
-        )
+        return make_results(["C6H12O6", "C2H8N4O2S2"], error_ppm=[1.0, 2.0])
 
     def test_score_returns_none(self, scorer, results):
         ret = scorer.score(results, mass_sigma_ppm=2.0)
@@ -198,7 +176,7 @@ class TestScore:
     def test_sort_by_chem_logprior_method(self, scorer, results):
         """sort_by_chem_logprior sorts ascending when reverse=True."""
         scorer.score(results, mass_sigma_ppm=2.0)
-        ascending = results.sort_by_chem_logprior(reverse=True)
+        ascending = results.sort_by('chem_logprior', reverse=True)
         scores = [c.chem_logprior for c in ascending]
         assert scores == sorted(scores)
 
@@ -226,39 +204,15 @@ class TestScore:
 
     def test_mass_error_penalizes_score(self, scorer):
         """Larger mass error should give a lower posterior score."""
-        low_error = FormulaCandidate(
-            formula=Formula("C6H12O6"), error_ppm=0.5, error_da=0.0001, rdbe=1.0,
-        )
-        high_error = FormulaCandidate(
-            formula=Formula("C6H12O6"), error_ppm=4.0, error_da=0.0007, rdbe=1.0,
-        )
-        results = FormulaSearchResults(
-            candidates=[high_error, low_error],
-            query_mass=180.063,
-            query_params={'mass': 180.063},
-        )
+        results = make_results(["C6H12O6", "C6H12O6"], error_ppm=[4.0, 0.5])
         scorer.score(results, mass_sigma_ppm=2.0)
         sorted_results = results.sort_by_posterior()
         assert sorted_results[0].error_ppm == 0.5
 
     def test_tighter_sigma_increases_mass_penalty(self, scorer):
         """A smaller mass_sigma_ppm should penalize mass error more heavily."""
-        def make_results():
-            return FormulaSearchResults(
-                candidates=[
-                    FormulaCandidate(
-                        formula=Formula("C6H12O6"), error_ppm=1.0, error_da=0.0001, rdbe=1.0,
-                    ),
-                    FormulaCandidate(
-                        formula=Formula("C6H12O6"), error_ppm=4.0, error_da=0.0007, rdbe=1.0,
-                    ),
-                ],
-                query_mass=180.063,
-                query_params={'mass': 180.063},
-            )
-
-        loose_results = make_results()
-        tight_results = make_results()
+        loose_results = make_results(["C6H12O6", "C6H12O6"], error_ppm=[1.0, 4.0])
+        tight_results = make_results(["C6H12O6", "C6H12O6"], error_ppm=[1.0, 4.0])
         scorer.score(loose_results, mass_sigma_ppm=5.0)
         scorer.score(tight_results, mass_sigma_ppm=1.0)
         # Same formula, different ppm errors — gap should be larger with tight sigma
@@ -278,9 +232,7 @@ class TestScore:
         mass = ion.monoisotopic_mass
 
         finder = FormulaFinder("CHNOPS")
-        res = finder.find_formulae(
-            mass=mass, charge=1, adduct="H", error_ppm=8.0,
-        )
+        res = finder.find_formulae(mass, '[M+H]+', ppm=8.0)
         scorer.score(
             res, ms1_peaks=to_spec_arr(env[:, 0], env[:, 1]), precursor_mz=mass,
         )
@@ -290,8 +242,7 @@ class TestScore:
 
         glucose = next(c for c in res if c.formula.formula == "C6H12O6")
         assert glucose.iso_loglik is not None
-        best_iso = max(c.iso_loglik for c in res if c.iso_loglik is not None)
-        assert glucose.iso_loglik == best_iso
+        assert glucose.iso_loglik == np.nanmax(res.scores['iso_loglik'])
 
 
 class TestTwoModelGate:
@@ -365,15 +316,7 @@ class TestSoftGate:
 
     def test_score_accepts_knob_overrides(self):
         """score() honors per-call chem_strength / chem_softness overrides."""
-        candidates = [
-            FormulaCandidate(
-                formula=Formula("C45H64N15O7"),
-                error_ppm=1.0, error_da=0.0001, rdbe=10.0,
-            ),
-        ]
-        results = FormulaSearchResults(
-            candidates=candidates, query_mass=900.0, query_params={},
-        )
+        results = make_results(["C45H64N15O7"], error_ppm=[1.0])
         scorer = FormulaScorer()
         scorer.score(results, chem_softness=0.0)
         hard = results[0].chem_logprior

@@ -1,9 +1,9 @@
 """
-find_mfs: A Python package for finding molecular formulae from mass spectrometry data.
+find_mfs: molecular formulae from mass spectrometry data.
 
-This package implements an efficient mass decomposition algorithm based on
-Bocker & Liptak's "A Fast and Simple Algorithm for the Money Changing Problem"
-with additional chemical validation rules and optional isotope envelope matching.
+Mass decomposition (Böcker & Lipták's algorithm, as in SIRIUS), chemical
+validation, and ranking by a stacked log-posterior (chemical prior, isotope
+pattern, mass error, MS2).
 """
 
 from importlib.metadata import version as _version
@@ -11,133 +11,65 @@ from importlib.metadata import version as _version
 __version__ = _version("find-mfs")
 __author__ = "Mostafa Hagar"
 
-# Main API
-from .core.finder import FormulaFinder, get_finder, FormulaCandidate
-from .annotate import (
-    annotate_precursor, annotate_analyte_dia, AnalyteAnnotation,
-    DEFAULT_ADDUCTS, DEFAULT_MAX_COUNTS, resolve_search_bounds,
+# Core types
+from .core import (
+    Formula, Ion, FormulaFinder, get_finder, FormulaCandidate, FormulaSearchResults,
 )
-from .core.results import FormulaSearchResults
-
-# Lower-level components
-from .core.decomposer import MassDecomposer
+from .annotate import (
+    annotate, AnnotateCtx, Annotation, DEFAULT_IONS, DEFAULT_MAX_COUNTS,
+    resolve_search_bounds,
+)
 
 # Isotope envelope simulation
 from .isotopes.envelope import get_isotope_envelope
 
 # Spectrum grouping + mass-difference network
 from .spectra import (
-    GroupedSpectrum, NoiseThreshold, group_signals,
-    ION_VOCAB, IonType, solve_for_base,
+    GroupedSpectrum, NoiseThreshold, group_signals, ION_VOCAB, solve_for_base,
 )
 
 # Scoring
 from .scoring import FormulaScorer
 
 # Utility funcs
-from find_mfs.utils.filtering import (
-    passes_octet_rule,
-    get_rdbe,
-)
+from .utils.filtering import passes_octet_rule, get_rdbe
 
 
 def find_chnops(
-    mass: float,
-    charge: int = 0,
-    error_ppm: float | None = 0.0,
-    error_da: float | None = 0.0,
-    adduct: str | None = None,
-    **kwargs
+    mz: float,
+    ion: Ion | str = '[M]',
+    **kwargs,
 ) -> FormulaSearchResults:
     """
-    Convenience function for simply finding CHNOPS formulae right away.
-
-    Calling this function is equivalent to creating a FormulaFinder object
-    then calling the FormulaFinder.find_formulae() method. This will accept
-    all the same arguments as find_formulae().
-
-    For finer control (i.e. non-CHNOPS element sets) consider instantiating
-    FormulaFinder directly.
-
-    Args:
-        mass: Target mass to decompose (m/z value)
-
-        charge: Charge state of the ion
-            Default: 0 (neutral)
-
-        error_ppm: Mass tolerance in ppm
-            Either error_ppm or error_da must be specified, and the
-            largest window will be used
-            Default: 0.0
-        error_da: Mass tolerance in Da
-            Either error_ppm or error_da must be specified, and the
-            largest window will be used
-            Default: 0.0
-
-        adduct: Neutral adduct formula to add/remove from the molecule.
-            The adduct mass is subtracted before decomposition, then the
-            adduct is added back to each candidate formula. Must be neutral
-            (no '+' allowed); specify charge separately.
-            Examples: "Na" for [M+Na]+, "H" for [M+H]+, "-H" for [M-H]-
-            Default: None (no adduct)
-
-        **kwargs: Additional arguments passed to FormulaFinder.find_formulae()
-            (adduct, min_counts, max_counts, max_results, filter_rdbe,
-            check_octet, isotope_match)
-
-    Returns:
-        FormulaSearchResults object containing candidates
+    Find CHNOPS formulae for an m/z: shorthand for
+    `get_finder('CHNOPS').find_formulae(mz, ion, **kwargs)`.
 
     Example:
-        >>> from find_mfs import find_chnops
-        >>>
-        >>> # Simple search
-        >>> results = find_chnops(
-        >>>     mass=181.071,
-        >>>     error_ppm=5.0,
-        >>>     charge=1,
-        >>> )
-
-        >>> # With additional filters
-        >>> results = find_chnops(
-        >>>     mass=203.05261,
-        >>>     charge=1,
-        >>>     adduct='Na',
-        >>>     error_ppm=5.0,
-        >>>     filter_rdbe=(0, 15),
-        >>>     check_octet=True
-        >>> )
+        >>> find_chnops(613.2391, '[M+H]+', ppm=5, check_octet=True,
+        ...             filter_rdbe=(0, 20), max_counts='C*H*N*O*P0S2')
     """
-    return get_finder('CHNOPS').find_formulae(
-        mass=mass,
-        charge=charge,
-        error_ppm=error_ppm,
-        error_da=error_da,
-        adduct=adduct,
-        **kwargs
-    )
+    return get_finder('CHNOPS').find_formulae(mz, ion, **kwargs)
 
 
 __all__ = [
-    # Primary API
+    # Core types
+    "Formula",
+    "Ion",
     "FormulaFinder",
     "get_finder",
     "FormulaCandidate",
     "FormulaSearchResults",
-
-    # Convenience function
     "find_chnops",
-    "annotate_precursor",
-    "annotate_analyte_dia",
-    "AnalyteAnnotation",
-    "DEFAULT_ADDUCTS",
+
+    # Annotation
+    "annotate",
+    "AnnotateCtx",
+    "Annotation",
+    "DEFAULT_IONS",
     "DEFAULT_MAX_COUNTS",
     "resolve_search_bounds",
 
-    # Core components
-    "MassDecomposer",
-
-     # Isotope envelope simulation
+    # Isotope envelope simulation
     "get_isotope_envelope",
 
     # Scoring
@@ -148,7 +80,6 @@ __all__ = [
     "NoiseThreshold",
     "group_signals",
     "ION_VOCAB",
-    "IonType",
     "solve_for_base",
 
     # Utilities

@@ -5,7 +5,7 @@ not catastrophically penalise the correct formula) while retaining discriminatio
 against formulae whose predicted pattern genuinely contradicts the observation.
 """
 import numpy as np
-from molmass import Formula
+from find_mfs import Formula
 
 from find_mfs.scoring.likelihoods import isotope_loglik
 from find_mfs.isotopes.envelope import get_isotope_envelope

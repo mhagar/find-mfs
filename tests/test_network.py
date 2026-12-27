@@ -11,7 +11,12 @@ import numpy as np
 from find_mfs.spectra.envelopes import build_spectrum, ISOTOPE_SPACING
 from find_mfs.spectra.grouping import group_signals
 from find_mfs.spectra.network import solve_for_base
-from find_mfs.spectra.ions import _H, _NA, _NH3, _NH4, _H2O, ELECTRON_MASS
+from find_mfs import Formula
+from find_mfs.core._formula import ELECTRON_MASS
+
+_H, _NA, _NH3, _NH4, _H2O = (
+    Formula(s).monoisotopic_mass for s in ('H', 'Na', 'NH3', 'NH4', 'H2O')
+)
 
 M = 300.0
 

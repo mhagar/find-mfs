@@ -34,14 +34,8 @@ extensions = [
         extra_compile_args=compile_args,
     ),
     Extension(
-        "find_mfs.core._light_formula",
-        sources=["find_mfs/core/_light_formula.pyx"],
-        include_dirs=[np.get_include()],
-        extra_compile_args=compile_args,
-    ),
-    Extension(
-        "find_mfs.core._pipeline",
-        sources=["find_mfs/core/_pipeline.pyx"],
+        "find_mfs.core._formula",
+        sources=["find_mfs/core/_formula.pyx"],
         include_dirs=[np.get_include()],
         extra_compile_args=compile_args,
     ),

@@ -20,8 +20,8 @@ from .assign import (
     SpectrumAssignment,
     PeakMatch,
 )
-from .score import ms2_logits, resolve_ion, ADDUCT_TO_ION
-from .tables import ION_LST, ION_TO_ADDUCT
+from .score import ms2_logits, resolve_ion
+from .tables import ION_LST
 from . import tables
 
 __all__ = [
@@ -45,7 +45,5 @@ __all__ = [
     "resolve_ion",
     # Vocabularies
     "ION_LST",
-    "ION_TO_ADDUCT",
-    "ADDUCT_TO_ION",
     "tables",
 ]

@@ -9,9 +9,9 @@ are genuinely poor isotope matches, never the true formula.
 
 import numpy as np
 import pytest
-from molmass import Formula
+from find_mfs import Formula
 
-from find_mfs import FormulaFinder
+from find_mfs import FormulaFinder, Ion
 from find_mfs.isotopes.envelope import get_isotope_envelope
 from find_mfs.spectra import to_spec_arr
 
@@ -50,26 +50,17 @@ class TestPrefilterFalseNegatives:
         """
         finder = FormulaFinder("CHNOPS")
 
-        f = Formula(formula_str)
-        mass = f.monoisotopic_mass
-        from find_mfs.core.finder import ELECTRON
-        if charge != 0:
-            mass = (mass + charge * ELECTRON.mass) / abs(charge)
-
+        mz = Ion('[M+H]+').mz(Formula(formula_str).monoisotopic_mass)
         envelope = _make_envelope_from_formula(formula_str, charge)
 
         results_on = finder.find_formulae(
-            mass=mass,
-            charge=charge,
-            error_ppm=5.0,
+            mz, '[M+H]+', ppm=5.0,
             isotope_prefilter=envelope.copy(),
             filter_rdbe=(-0.5, 40),
             check_octet=True,
         )
         results_off = finder.find_formulae(
-            mass=mass,
-            charge=charge,
-            error_ppm=5.0,
+            mz, '[M+H]+', ppm=5.0,
             filter_rdbe=(-0.5, 40),
             check_octet=True,
         )
@@ -87,20 +78,16 @@ class TestPrefilterFalseNegatives:
         finder = FormulaFinder("CHNOPS")
         formula_str = "C43H58N4O12"  # ~810 Da, hundreds of candidates
         charge = 1
-        f = Formula(formula_str)
-        mass = f.monoisotopic_mass
-        from find_mfs.core.finder import ELECTRON
-        mass = (mass + charge * ELECTRON.mass) / abs(charge)
-
+        mz = Ion('[M+H]+').mz(Formula(formula_str).monoisotopic_mass)
         envelope = _make_envelope_from_formula(formula_str, charge)
 
         results_on = finder.find_formulae(
-            mass=mass, charge=charge, error_ppm=5.0,
+            mz, '[M+H]+', ppm=5.0,
             isotope_prefilter=envelope.copy(),
             filter_rdbe=(-0.5, 40), check_octet=True,
         )
         results_off = finder.find_formulae(
-            mass=mass, charge=charge, error_ppm=5.0,
+            mz, '[M+H]+', ppm=5.0,
             filter_rdbe=(-0.5, 40), check_octet=True,
         )
 

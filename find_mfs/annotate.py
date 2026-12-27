@@ -1,46 +1,40 @@
 """
-Entries for ranking molecular formulae from mass spectra.
+`annotate()`: ranked molecular formulae for one analyte, from its spectra.
 
-`annotate_precursor` is the per-precursor primitive: given a precursor m/z (and
-optionally MS1/MS2 peaks) it decomposes over every requested adduct and scores:
+    ms1 given -> group MS1 into charge-resolved isotope envelopes, pick the
+                 precursor envelope, resolve its ion and the analyte's neutral mass
+                 with the mass-difference network (anchored to `ion` if given),
+                 flag halogenation, and search the resolved ion
+    no ms1    -> search `precursor_mz` as `ion` if given, else as every ion in `ions`
 
-    decompose (per adduct) => concat
-        => score (chem + mass + iso + MS2) => rank
+then score (chemical prior + mass + isotope + MS2) and rank.
 
-`annotate_analyte_dia` is the analyte-centric orchestrator for DIA: from an MS1
-scan + precursor + one MS2 it detects the isotope envelopes, runs the mass-
-difference network to resolve the base envelope's adduct/charge and the analyte's
-neutral mass, flags halogenation, and then calls `annotate_precursor` on the base
-envelope with the resolved adduct narrowed down. It returns the grouped spectrum
-and adduct labels alongside the candidates, so callers can visualise the analysis.
+Every parameter is passed per call. `annotate()` bundles them into an
+`AnnotateCtx` that the internal stages share and that is returned on the
+`Annotation`, so a result always records exactly what produced it.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field, fields
+from functools import lru_cache
 
 import numpy as np
 
 from .core.finder import get_finder
+from .core.ion import Ion, as_ion, as_ions
 from .core.results import FormulaSearchResults
-from .ms2.tables import ION_TO_ADDUCT, normalize_adducts
+from .ms2.tables import ION_LST
 from .scoring import FormulaScorer
-from .spectra.halogen import envelope_is_halogen
 from .spectra.envelopes import SpectrumArray, normalize
 from .spectra.grouping import GroupedSpectrum, NoiseThreshold, group_signals
-from .spectra.ions import IonType, ION_VOCAB, _H, ELECTRON_MASS
+from .spectra.ions import ION_VOCAB
 from .spectra.network import solve_for_base
 from .utils.formulae import parse_counts
 
-# Adducts considered when the caller does not say. These are the positive-mode
-# ions the MS2 reranker knows about, so the MS2 term applies to all of them.
-DEFAULT_ADDUCTS: tuple[tuple[str | None, int], ...] = tuple(ION_TO_ADDUCT.values())
-
-# Default MS1 noise floor for annotate_analyte_dia: drop peaks below 5% of the base
-# peak before grouping. Near-noise peaks otherwise form spurious 0.5-Da ladders (a
-# fake 2+) and coincidental low-abundance adduct networks. Pass an explicit
-# NoiseThreshold (or None) to override.
-_DEFAULT_NOISE = NoiseThreshold(min_rel=0.05)
+# Ions searched when there is no MS1 to resolve the ion from. These are the
+# positive-mode ions the MS2 reranker knows about, so the MS2 term applies to all.
+DEFAULT_IONS: tuple[Ion, ...] = tuple(Ion(s) for s in ION_LST)
 
 # Default search space when unconstrained by caller
 DEFAULT_MAX_COUNTS = 'C*H*N*O*P*S*'
@@ -111,370 +105,303 @@ def resolve_search_bounds(
     )
 
 
-def annotate_precursor(
-    precursor_mz: float,
-    *,
-    adducts=DEFAULT_ADDUCTS,
-    max_counts: str | dict = DEFAULT_MAX_COUNTS,
-    min_counts: str | dict | None = None,
-    halogen_cap: str | dict | None = None,
-    error_ppm: float = 5.0,
-    scorer=None,
-    ms1_peaks: SpectrumArray | None = None,
-    ms2_peaks: SpectrumArray | None = None,
-    instrument: str = 'unknown',
-    ms2_weight: float = 1.0,
-    ms2_temperature: float = 1.0,
-    sort: bool = True,
-    finder_kwargs: dict | None = None,
-    **score_kwargs,
-) -> FormulaSearchResults:
+@dataclass(frozen=True, slots=True)
+class AnnotateCtx:
     """
-    Rank molecular formulae for one precursor.
-
-    Args:
-        precursor_mz: Observed precursor m/z.
-        adducts: What to consider. A single adduct (`"H"`), a single ion string
-            (`"[M+H]+"`), an explicit `(adduct, charge)` pair, or a list of any
-            of those. Defaults to every ion the MS2 reranker supports.
-        max_counts: Upper element bounds, as a string ("C*H*N*O*P0S2") or dict.
-            This also defines the element set (anything with count > 0)
-            Unbounded CHNOPS by default.
-        min_counts: Optional lower element bounds, same format.
-            May only name elements in `max_counts`.
-        halogen_cap: Enables Cl/Br detection and sets its cap, e.g. "Cl4Br3".
-            If `ms1_peaks` triggers the halogen detector,
-            `max_counts` inherits the bounds given by `halogen_cap`,
-            widening element set. May only name Cl and Br.
-            By default, is None (disables halogen detection).
-        error_ppm: Precursor mass tolerance for decomposition.
-        scorer: A `FormulaScorer`. Defaults to `FormulaScorer()`. Attach
-            an MS2 reranker with `.with_ms2(...)` to enable the MS2 term.
-        ms1_peaks: Optional SpectrumArray MS1 peak list for the isotope term.
-        ms2_peaks: Optional SpectrumArray MS2 peak list for the MS2 term. Requires a
-            scorer with MistNet attached.
-        instrument: Instrument name, for the reranker's one-hot.
-        ms2_weight: Weight on the MS2 term when ranking. 0 disables it.
-        ms2_temperature: Softmax temperature for the MS2 term. Note only
-            `ms2_weight / ms2_temperature` affects ordering -- see
-            `FormulaSearchResults.log_posterior`.
-        sort: Return candidates ranked best-first. Set False to keep
-            decomposition order (scores are attached either way).
-        finder_kwargs: Extra arguments for `FormulaFinder.find_formulae`, e.g.
-            `filter_rdbe` or `check_octet`.
-        **score_kwargs: Passed through to `FormulaScorer.score` (e.g.
-            `ms2_top_n`, `mass_sigma_ppm`, `iso_weight`, `chem_weight`).
-
-    Returns:
-        FormulaSearchResults over every (formula, adduct) considered, scored
-        and ranked by the full log-posterior (unless `sort` is False`).
-        The query parameters are stored in `query_params`
-
-    Example:
-        >>> from find_mfs import FormulaScorer, annotate_precursor
-        >>> scorer = FormulaScorer().with_ms2("mistnet.npz")
-        >>> hits = annotate_precursor(
-        ...     515.3228, ms2_peaks=peaks, scorer=scorer, error_ppm=5.0,
-        ...     max_counts="C*H*N*O*P0S2", halogen_cap="Cl4Br3",
-        ... )
-        >>> hits[0].formula.formula, hits[0].adduct
+    Every parameter of one `annotate()` call (documented there). Built by
+    `annotate()` from its arguments; returned as `Annotation.ctx`.
     """
-    # Is the precursor envelope's M+2 too tall to be halogen-free?
-    halogen_detected = None
-    if halogen_cap is not None and ms1_peaks is not None:
-        # The first adduct's charge sets the isotope spacing
-        charge = normalize_adducts(adducts)[0][1]
-        halogen_detected = envelope_is_halogen(ms1_peaks, charge=charge, ppm=error_ppm)
+    # --- search space ---
+    max_counts: str | dict = DEFAULT_MAX_COUNTS
+    min_counts: str | dict | None = None
+    halogen_cap: str | dict | None = None
+    ions: tuple[Ion, ...] = DEFAULT_IONS
+    ppm: float = 5.0
+    filter_rdbe: tuple[float, float] | None = None
+    check_octet: bool = False
+    max_results: int = 500_000
+    # --- MS1 grouping + mass-difference network ---
+    max_charge: int = 3
+    isotope_tol: float = 0.02
+    # Drop peaks below 5% of the base peak before grouping: near-noise peaks form
+    # spurious 0.5-Da ladders (a fake 2+) and coincidental trace adduct networks
+    noise: NoiseThreshold | None = field(default_factory=lambda: NoiseThreshold(min_rel=0.05))
+    precursor_tol: float = 0.02
+    ion_priors: dict[Ion, float] = field(default_factory=lambda: ION_VOCAB)
+    intensity_weight: float = 1.0
+    include_near_ties: bool = False
+    # --- scoring ---
+    chem_weight: float = 1.0
+    chem_strength: float = 1.0
+    chem_softness: float = 1.0
+    mass_weight: float = 1.0
+    mass_sigma_ppm: float = 5.0
+    iso_weight: float = 1.0
+    iso_ppm: float = 5.0
+    iso_mz_match_da: float = 0.02
+    iso_min_rel: float = 0.02
+    iso_top_n: int | None = 2000
+    instrument: str = 'unknown'
+    ms2_weight: float = 1.0
+    ms2_temperature: float = 1.0
+    ms2_top_n: int | None = 256
+    ms2_frag_ppm: float = 10.0
+    ms2_batch_size: int = 256
 
-    return _rank_formulae(
-        precursor_mz,
-        adducts=adducts,
-        max_counts=max_counts,
-        min_counts=min_counts,
-        halogen_cap=halogen_cap,
-        halogen_detected=halogen_detected,
-        error_ppm=error_ppm,
-        scorer=scorer,
-        ms1_peaks=ms1_peaks,
-        ms2_peaks=ms2_peaks,
-        instrument=instrument,
-        ms2_weight=ms2_weight,
-        ms2_temperature=ms2_temperature,
-        sort=sort,
-        finder_kwargs=finder_kwargs,
-        **score_kwargs,
-    )
 
+# The AnnotateCtx fields forwarded to FormulaScorer.score()
+_SCORE_FIELDS = (
+    'chem_weight', 'chem_strength', 'chem_softness', 'mass_weight', 'mass_sigma_ppm',
+    'iso_weight', 'iso_ppm', 'iso_mz_match_da', 'iso_min_rel', 'iso_top_n',
+    'instrument', 'ms2_top_n', 'ms2_frag_ppm', 'ms2_batch_size',
+)
 
-def _rank_formulae(
-    precursor_mz: float,
-    *,
-    adducts,
-    max_counts: str | dict,
-    min_counts: str | dict | None,
-    halogen_cap: str | dict | None,
-    halogen_detected: bool | None,
-    error_ppm: float,
-    scorer,
-    ms1_peaks: SpectrumArray | None,
-    ms2_peaks: SpectrumArray | None,
-    instrument: str,
-    ms2_weight: float,
-    ms2_temperature: float,
-    sort: bool,
-    finder_kwargs: dict | None,
-    **score_kwargs,
-) -> FormulaSearchResults:
-    """
-    `annotate_precursor` minus halogen detection:
-    the caller has already decided `halogen_detected`
-    (`annotate_analyte_dia` reads it off its grouped envelope, rather than
-     re-running detection on the base peaks).
-    """
-    if scorer is None:
-        scorer = FormulaScorer()
-
-    finder_kwargs = dict(finder_kwargs or {})
-    clashing = {'min_counts', 'max_counts'} & finder_kwargs.keys()
-    if clashing:
-        raise TypeError(
-            f"pass {sorted(clashing)} directly, not via finder_kwargs"
-        )
-
-    elements, max_bounds, min_bounds = resolve_search_bounds(
-        max_counts, min_counts, halogen_cap, bool(halogen_detected),
-    )
-
-    # Generate mf queries for each of the adducts requested
-    finder = get_finder(list(max_bounds))
-    searches = [
-        finder.find_formulae(
-            # find_formulae takes the ion's mass, not its m/z
-            mass=precursor_mz * abs(charge), charge=charge, adduct=adduct,
-            error_ppm=error_ppm,
-            max_counts=max_bounds, min_counts=min_bounds,
-            **finder_kwargs,
-        )
-        for adduct, charge in normalize_adducts(adducts)
-    ]
-    results = FormulaSearchResults.concat(searches)
-    results.query_params['elements'] = elements
-    results.query_params['halogen_detected'] = halogen_detected
-
-    scorer.score(
-        results,
-        ms1_peaks=ms1_peaks,
-        ms2_peaks=ms2_peaks,
-        precursor_mz=precursor_mz,
-        instrument=instrument,
-        **score_kwargs,
-    )
-
-    if not sort:
-        return results
-    return results.sort_by_posterior(
-        ms2_weight=ms2_weight, ms2_temperature=ms2_temperature
-    )
+_D = AnnotateCtx()  # annotate()'s defaults are read from here, so they cannot drift
 
 
 @dataclass(slots=True)
-class AnalyteAnnotation:
+class Annotation:
     """
-    Result of `annotate_analyte_dia` for one analyte.
+    Result of `annotate()`.
 
     Attributes:
-        grouped: The MS1 scan partitioned into signal groups (for viz/tooling);
-            its `adduct_label` / `M` / `component_id` are filled for the resolved
-            component.
-        base_group_id: Index of the base (precursor) group in `grouped`.
-        precursor_mz: The precursor m/z actually used -- the passed `precursor_mz`,
-            or the auto-selected base envelope's monoisotopic m/z when none was given.
-        adduct: Resolved adduct string for the base group (FormulaFinder form),
-            or None for a radical/no-adduct ion.
-        charge: Resolved charge of the base group.
-        is_halogen: Whether the base envelope has the excess M+2 of Cl/Br.
-        M: Resolved analyte neutral mass.
-        candidates: Ranked `FormulaSearchResults` for the analyte.
-        near_tie_adducts: Runner-up base-adduct interpretations the MDN could not
-            confidently rule out (winner first). By default these are NOT decomposed
-            into `candidates` -- see `include_near_ties`.
+        candidates: Ranked FormulaSearchResults (best first).
+        ctx: The parameters that produced this result.
+        precursor_mz: The precursor m/z used: as given, or the auto-selected
+            envelope's monoisotopic m/z.
+        ion: The precursor's ion (given or resolved). None when several ions
+            were searched without MS1 to decide between them.
+        M: The analyte's neutral mass (None when `ion` is None).
+        elements: Element set actually searched (after any halogen widening).
+        halogen_detected: Whether the precursor envelope carries the excess M+2
+            of Cl/Br. None without MS1. Reported whether or not `halogen_cap`
+            was set, so callers can say what a halogen-free search missed.
+        near_tie_ions: Runner-up ions the network could not rule out, winner
+            first. Only searched if `include_near_ties`. Empty without MS1.
+        grouped: The MS1 scan partitioned into signal groups, with
+            `adduct_label`/`M`/`component_id` filled for the resolved analyte.
+            None without MS1.
+        base_group_id: Index of the precursor envelope in `grouped`.
     """
-    grouped: GroupedSpectrum
-    base_group_id: int
-    precursor_mz: float
-    adduct: str | None
-    charge: int
-    is_halogen: bool
-    M: float
     candidates: FormulaSearchResults
-    near_tie_adducts: list[tuple[str | None, int]] = None  # MDN near-ties (metadata)
+    ctx: AnnotateCtx
+    precursor_mz: float
+    ion: Ion | None
+    M: float | None
+    elements: str
+    halogen_detected: bool | None
+    near_tie_ions: list[Ion]
+    grouped: GroupedSpectrum | None
+    base_group_id: int | None
 
 
-# TODO: Misnamed. Nothing here is DIA-specific: it annotates one analyte from one MS1
-#  + one MS2 (e.g. the best spectrum picked upstream, DDA or pseudo-DDA). Rename once
-#  the multi-spectrum pathway (all adducts/N-mers/CEs of one compound) exists.
-def annotate_analyte_dia(
-    ms1_peaks: SpectrumArray,
-    precursor_mz: float | None = None,
-    ms2_peaks: SpectrumArray | None = None,
+def annotate(
+    ms1: SpectrumArray | None = None,
+    ms2: SpectrumArray | None = None,
     *,
-    scorer=None,
-    max_counts: str | dict = DEFAULT_MAX_COUNTS,
-    min_counts: str | dict | None = None,
-    halogen_cap: str | dict | None = None,
-    error_ppm: float = 5.0,
-    max_charge: int = 3,
-    isotope_tol: float = 0.02,
-    noise: NoiseThreshold | None = _DEFAULT_NOISE,
-    precursor_tol: float = 0.02,
-    vocab: list[IonType] = ION_VOCAB,
-    base_ion: IonType | None = None,
-    intensity_weight: float = 1.0,
-    include_near_ties: bool = False,
-    instrument: str = 'unknown',
-    ms2_weight: float = 1.0,
-    ms2_temperature: float = 1.0,
-    sort: bool = True,
-    finder_kwargs: dict | None = None,
-    **score_kwargs,
-) -> AnalyteAnnotation:
+    precursor_mz: float | None = None,
+    ion: Ion | str | None = None,
+    scorer: FormulaScorer | None = None,
+    # --- search space ---
+    max_counts: str | dict = _D.max_counts,
+    min_counts: str | dict | None = _D.min_counts,
+    halogen_cap: str | dict | None = _D.halogen_cap,
+    ions=_D.ions,
+    ppm: float = _D.ppm,
+    filter_rdbe: tuple[float, float] | None = _D.filter_rdbe,
+    check_octet: bool = _D.check_octet,
+    max_results: int = _D.max_results,
+    # --- MS1 grouping + mass-difference network ---
+    max_charge: int = _D.max_charge,
+    isotope_tol: float = _D.isotope_tol,
+    noise: NoiseThreshold | None = _D.noise,
+    precursor_tol: float = _D.precursor_tol,
+    ion_priors: dict[Ion, float] = _D.ion_priors,
+    intensity_weight: float = _D.intensity_weight,
+    include_near_ties: bool = _D.include_near_ties,
+    # --- scoring ---
+    chem_weight: float = _D.chem_weight,
+    chem_strength: float = _D.chem_strength,
+    chem_softness: float = _D.chem_softness,
+    mass_weight: float = _D.mass_weight,
+    mass_sigma_ppm: float = _D.mass_sigma_ppm,
+    iso_weight: float = _D.iso_weight,
+    iso_ppm: float = _D.iso_ppm,
+    iso_mz_match_da: float = _D.iso_mz_match_da,
+    iso_min_rel: float = _D.iso_min_rel,
+    iso_top_n: int | None = _D.iso_top_n,
+    instrument: str = _D.instrument,
+    ms2_weight: float = _D.ms2_weight,
+    ms2_temperature: float = _D.ms2_temperature,
+    ms2_top_n: int | None = _D.ms2_top_n,
+    ms2_frag_ppm: float = _D.ms2_frag_ppm,
+    ms2_batch_size: int = _D.ms2_batch_size,
+) -> Annotation:
     """
-    Rank molecular formulae for one analyte from a DIA MS1 scan + precursor + MS2.
+    Rank molecular formulae for one analyte.
 
-    Steps: group the MS1 scan into charge-resolved isotope envelopes -> select the
-    base envelope -> resolve its adduct/charge and the analyte mass M via the
-    mass-difference network -> flag halogenation -> `annotate_precursor` on the base
-    envelope, with the adduct narrowed to the MDN's answer (plus any near-ties, for
-    the MS2 term to break).
-
-    In DIA there is no per-precursor selection: the MS2 spectrum is dominated by
-    fragments of the most intense MS1 species, so by default the base envelope is
-    the tallest one in the scan (this approximates DDA, which is what MistNet was
-    trained on). Pass `precursor_mz` only to override that -- e.g. a DDA scan with a
-    known isolation target -- and the base envelope becomes the one matching it.
+    With `ms1`, the precursor envelope is found in the scan (the one matching
+    `precursor_mz`, or else the tallest -- in DIA the MS2 is dominated by the most
+    intense MS1 species), its ion is resolved by the mass-difference network, and
+    that ion is searched. Without `ms1`, `precursor_mz` is searched as `ion`, or as
+    every ion in `ions`.
 
     Args:
-        ms1_peaks: MS1 peak list (base-peak normalized internally).
-        precursor_mz: m/z of the fragmented precursor. If None (default), the base
-            envelope is the tallest signal in the scan and the precursor is taken as
-            that envelope's monoisotopic m/z.
-        ms2_peaks: Optional MS2 peaks for the reranker (needs a scorer with MistNet).
-        max_counts / min_counts: Element bounds; `max_counts` defines the element
-            set. See `annotate_precursor`.
-        halogen_cap: Enables Cl/Br widening and sets its cap (see
-            `annotate_precursor`). Applied when the *base envelope* is flagged
-            halogenated. Detection itself always runs, so `is_halogen` is
-            reported either way.
-        error_ppm: Precursor tolerance (also the MDN mass tolerance).
-        max_charge: Highest charge state to infer during grouping.
-        noise: Peak survival threshold at grouping time. Defaults to a 5%-of-base
-            floor (drops near-noise peaks that otherwise form fake 2+ ladders and
-            trace adduct networks). Pass `NoiseThreshold()` or `None` to keep all.
-        precursor_tol: m/z tolerance for matching `precursor_mz` to an envelope.
-        vocab: Ion-type vocabulary for the MDN.
-        base_ion: Anchor: the base envelope is this ion (e.g. a user's pick).
-            Fixes M; the other envelopes' ions follow from it. See `solve_for_base`.
-        intensity_weight: Exponent on each group's relative intensity when scoring
-            adduct networks (1.0 = linear, biases toward high-abundance networks;
-            0.0 = intensity-blind).
-        include_near_ties: If True, also decompose the base under the MDN's runner-up
-            adduct interpretations. These imply a *different* analyte mass, so without
-            a decisive MS2 term a loss/fragment formula can outrank the true one --
-            hence the default is False (decompose only the winning adduct, matching a
-            manual single-adduct annotation). Near-ties are always reported in
-            `AnalyteAnnotation.near_tie_adducts` regardless.
-        finder_kwargs / **score_kwargs: forwarded to `annotate_precursor`.
+        ms1: MS1 peaks: a full scan or just the precursor's envelope.
+        ms2: MS2 peaks (de-isotoped, precursor-cropped) for the MS2 term; needs a
+            scorer with an MS2 model (`FormulaScorer().with_ms2()`).
+        precursor_mz: The precursor m/z. Required without `ms1`.
+        ion: The precursor's ion, if known ("[M+H]+"). With `ms1` it anchors the
+            network: the other envelopes are labelled from the M it implies.
+        scorer: A FormulaScorer (holds the chemical prior and MS2 model).
+            Defaults to the bundled COCONUT prior, no MS2.
+
+        max_counts: Upper element bounds, string ("C*H*N*O*P0S2") or dict. Also
+            defines the element set (every element with a count > 0).
+        min_counts: Lower element bounds, same format. Only elements in max_counts.
+        halogen_cap: Cl/Br bounds ("Cl4Br3") applied when the precursor envelope
+            is flagged halogenated, overriding max_counts for those elements.
+            None: never widen. Only Cl and Br are detectable.
+        ions: Ions searched when there is no MS1 and no `ion`.
+        ppm: Search window for the precursor; also the network's mass tolerance.
+        filter_rdbe: Keep only (min, max) RDBE.
+        check_octet: Keep only candidates whose ion is even-electron.
+        max_results: Cap on raw decompositions per ion.
+
+        max_charge: Highest charge state inferred when grouping MS1.
+        isotope_tol: m/z tolerance (Da) for isotope spacings when grouping.
+        noise: Which MS1 peaks are grouped (default: >= 5% of the base peak).
+            `NoiseThreshold()` or None keeps all.
+        precursor_tol: How far (Da) `precursor_mz` may be from an MS1 peak for
+            that peak's envelope to count as the precursor. Separate from `ppm`:
+            reported precursor m/z values are often rounded or window centres.
+        ion_priors: Ion -> prior plausibility for the network. Its keys are the
+            ions the network may propose.
+        intensity_weight: Exponent on each envelope's relative intensity when
+            scoring networks (1 = linear, 0 = intensity-blind).
+        include_near_ties: Also search the network's runner-up ions. They imply a
+            different M, so without a decisive MS2 term a fragment formula can
+            outrank the true one; hence off by default.
+
+        chem_weight / chem_strength / chem_softness: Chemical prior weight and
+            gate shape (see `FormulaScorer.score`).
+        mass_weight / mass_sigma_ppm: Mass-error term weight and sigma.
+        iso_weight / iso_ppm / iso_mz_match_da / iso_min_rel / iso_top_n:
+            Isotope term weight, mass tolerance, match window, minimum predicted
+            intensity, and how many candidates to simulate.
+        instrument: Instrument name, for the MS2 model.
+        ms2_weight / ms2_temperature: MS2 term weight and softmax temperature
+            (only their ratio affects the ranking).
+        ms2_top_n / ms2_frag_ppm / ms2_batch_size: Candidates sent to the MS2
+            model, fragment tolerance, batch size.
 
     Returns:
-        AnalyteAnnotation with the grouped spectrum, resolved base-envelope
-        adduct/charge/halogen/M, and ranked candidates.
+        Annotation.
+
+    Raises:
+        ValueError: Without `ms1` and `precursor_mz`; if `precursor_mz` matches no
+            MS1 envelope; on invalid element bounds.
 
     Note:
-        A multiply-charged monomer is searched at its own charge, against its own
-        envelope. A multimer is decomposed from the resolved M as [M+H]+, with no
-        isotope term (its envelope is not the monomer's).
+        A multiply-charged ion is searched at its own charge against its own
+        envelope. A multimer ([2M+H]+) is searched from the resolved M as [M+H]+,
+        with no isotope term (its envelope is not the monomer's).
     """
-    ms1_peaks = normalize(ms1_peaks)
-    grouped = group_signals(
-        ms1_peaks,
-        max_charge=max_charge,
-        isotope_tol=isotope_tol,
-        noise=noise,
-        # Always flag: cheap, and callers want is_halogen even when not widening.
-        detect_halogens=True,
-    )
+    params = locals()
+    ctx = AnnotateCtx(**{
+        **{f.name: params[f.name] for f in fields(AnnotateCtx)},
+        'ions': tuple(as_ions(ions)),
+    })
+    ion = None if ion is None else as_ion(ion)
+    scorer = scorer if scorer is not None else _default_scorer()
 
-    if precursor_mz is None:
-        # DIA: base envelope = the tallest (assigned) signal in the scan.
-        assigned = np.where(grouped.group_labels >= 0)[0]
-        if len(assigned) == 0:
-            raise ValueError(
-                "No signal groups in MS1 (empty spectrum or everything below the "
-                "noise threshold)."
-            )
-        tallest = assigned[np.argmax(grouped.spec_arr['intsy'][assigned])]
-        base = int(grouped.group_labels[tallest])
-        used_precursor_mz = grouped.mono_mz(base)
+    if ms1 is not None:
+        grouped, base, used_mz = _find_precursor(ms1, precursor_mz, ctx)
+        sol = solve_for_base(
+            grouped, base, ctx.ion_priors, tol_ppm=ctx.ppm,
+            intensity_weight=ctx.intensity_weight, base_ion=ion,
+        )
+        ion, M, near_ties = sol.base_ion, sol.M, sol.near_tie_ions
+        halogen_detected = bool(grouped.is_halogen[base])
+        chosen = [i for i in (near_ties if ctx.include_near_ties else [ion]) if i.n == 1]
+        if ion.n == 1:
+            query_mz, search_ions, iso_peaks = used_mz, chosen, grouped.peaks_of(base)
+        else:
+            protonated = Ion("[M+H]+")
+            query_mz, search_ions, iso_peaks = protonated.mz(M), [protonated], None
     else:
-        base = grouped.group_containing(precursor_mz, tol=precursor_tol)
-        if base is None:
-            raise ValueError(
-                f"No isotope envelope found within {precursor_tol} of precursor m/z "
-                f"{precursor_mz}. Check precursor_tol or the noise threshold."
-            )
-        used_precursor_mz = precursor_mz
+        if precursor_mz is None:
+            raise ValueError("annotate() needs ms1 or precursor_mz")
+        grouped = base = None
+        used_mz = query_mz = precursor_mz
+        search_ions = [ion] if ion is not None else list(ctx.ions)
+        M = ion.neutral_mass(precursor_mz) if ion is not None else None
+        near_ties, halogen_detected, iso_peaks = [], None, None
 
-    sol = solve_for_base(
-        grouped, base, vocab, tol_ppm=error_ppm, intensity_weight=intensity_weight,
-        base_ion=base_ion,
+    elements, max_b, min_b = resolve_search_bounds(
+        ctx.max_counts, ctx.min_counts, ctx.halogen_cap, bool(halogen_detected),
     )
-    is_halogen = bool(grouped.is_halogen[base])
+    finder = get_finder(list(max_b))
+    results = FormulaSearchResults.concat([
+        finder.find_formulae(
+            query_mz, i, ppm=ctx.ppm, max_counts=max_b, min_counts=min_b,
+            filter_rdbe=ctx.filter_rdbe, check_octet=ctx.check_octet,
+            max_results=ctx.max_results,
+        )
+        for i in search_ions
+    ])
 
-    base_peaks = grouped.peaks_of(base)
-
-    # By default decompose only the MDN's winning adduct (a single analyte mass),
-    # matching a manual single-adduct annotation. Near-tie adducts imply a different
-    # M, so merging them lets a loss/fragment formula compete and -- without a
-    # decisive MS2 term -- outrank the true formula (see include_near_ties).
-    chosen_ions = sol.near_tie_ions if include_near_ties else [sol.base_ion]
-
-    # Monomer ions are searched against the observed m/z, at their own charge
-    usable = [(ion.adduct_str, ion.charge) for ion in chosen_ions if ion.n == 1]
-
-    if usable and sol.base_ion.n == 1:
-        query_mz, adducts, ms1_for_iso = used_precursor_mz, usable, base_peaks
-    else:
-        # Multimer base: decompose the resolved M as [M+H]+; its envelope is not
-        # the monomer's, so no isotope term (see Note in the docstring).
-        query_mz, adducts, ms1_for_iso = sol.M + _H - ELECTRON_MASS, [("H", 1)], None
-
-    candidates = _rank_formulae(
-        query_mz,
-        adducts=adducts,
-        max_counts=max_counts,
-        min_counts=min_counts,
-        halogen_cap=halogen_cap,
-        halogen_detected=is_halogen if halogen_cap is not None else None,
-        error_ppm=error_ppm,
-        scorer=scorer,
-        ms1_peaks=ms1_for_iso,
-        ms2_peaks=ms2_peaks,
-        instrument=instrument,
-        ms2_weight=ms2_weight,
-        ms2_temperature=ms2_temperature,
-        sort=sort,
-        finder_kwargs=finder_kwargs,
-        **score_kwargs,
+    scorer.score(
+        results, ms1_peaks=iso_peaks, ms2_peaks=ms2, precursor_mz=query_mz,
+        **{k: getattr(ctx, k) for k in _SCORE_FIELDS},
     )
 
-    return AnalyteAnnotation(
+    return Annotation(
+        candidates=results.sort_by_posterior(
+            ms2_weight=ctx.ms2_weight, ms2_temperature=ctx.ms2_temperature,
+        ),
+        ctx=ctx,
+        precursor_mz=used_mz,
+        ion=ion,
+        M=M,
+        elements=elements,
+        halogen_detected=halogen_detected,
+        near_tie_ions=near_ties,
         grouped=grouped,
         base_group_id=base,
-        precursor_mz=used_precursor_mz,
-        adduct=sol.base_ion.adduct_str,
-        charge=sol.base_ion.charge,
-        is_halogen=is_halogen,
-        M=sol.M,
-        candidates=candidates,
-        near_tie_adducts=sol.candidate_adducts(),
     )
+
+
+def _find_precursor(ms1, precursor_mz, ctx: AnnotateCtx) -> tuple[GroupedSpectrum, int, float]:
+    """Group MS1; return (grouped, precursor envelope id, precursor m/z)."""
+    grouped = group_signals(
+        normalize(ms1),
+        max_charge=ctx.max_charge,
+        isotope_tol=ctx.isotope_tol,
+        noise=ctx.noise,
+        detect_halogens=True,  # cheap; reported even when not widening
+    )
+    if precursor_mz is not None:
+        base = grouped.group_containing(precursor_mz, tol=ctx.precursor_tol)
+        if base is None:
+            raise ValueError(
+                f"No isotope envelope within {ctx.precursor_tol} Da of precursor m/z "
+                f"{precursor_mz}. Check precursor_tol or the noise threshold."
+            )
+        return grouped, base, precursor_mz
+
+    # No precursor given: the tallest assigned signal's envelope
+    assigned = np.flatnonzero(grouped.group_labels >= 0)
+    if len(assigned) == 0:
+        raise ValueError(
+            "No signal groups in MS1 (empty spectrum or everything below the "
+            "noise threshold)."
+        )
+    tallest = assigned[np.argmax(grouped.spec_arr['intsy'][assigned])]
+    base = int(grouped.group_labels[tallest])
+    return grouped, base, grouped.mono_mz(base)
+
+
+@lru_cache(maxsize=1)
+def _default_scorer() -> FormulaScorer:
+    return FormulaScorer()
