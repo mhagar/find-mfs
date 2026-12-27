@@ -1,7 +1,7 @@
 """
 Tests for formula validation/filtering functions
 """
-from molmass import Formula
+from find_mfs import Formula
 
 from find_mfs import passes_octet_rule, get_rdbe
 

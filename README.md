@@ -1,205 +1,158 @@
-# `find-mfs`: Accurate mass ➜ Molecular Formulae
+# `find-mfs`: Mass spectra ➜ Molecular Formulae
 
 [![CI](https://github.com/mhagar/find-mfs/actions/workflows/ci.yml/badge.svg)](https://github.com/mhagar/find-mfs/actions/workflows/ci.yml)
 [![PyPI version](https://img.shields.io/pypi/v/find-mfs)](https://pypi.org/project/find-mfs/)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
 
-`find-mfs` is a simple Python package for finding 
-molecular formulae candidates which fit some given mass (+/- an error window).
-It implements Böcker & Lipták's algorithm for efficient formula finding, as used in 
-SIRIUS. 
+`find-mfs` finds and ranks molecular formulae for compounds in mass spectra. Give
+it an MS1 scan (and optionally an MS2 spectrum) and it:
 
-`find-mfs` also implements other methods 
-for filtering the MF candidate lists:
-- **Octet rule**
-- **Ring/double bond equivalents (RDBE's)**
-- **Predicted isotope envelopes**, generated using Łącki and Startek's algorithm
-  as implemented in `IsoSpecPy`
-- **Bayesian candidate ranking**, scoring formula plausibility using a database (COCONUT pre-bundled)
-
-
-## Motivation:
-I needed to perform mass decomposition and, shockingly, I could not find a Python library for it 
-(despite being a routine process). `find-mfs` is intended to be used by anyone looking to incorporate
-molecular formula finding into their Python project.
+1. groups the MS1 peaks into charge-resolved isotope envelopes,
+2. works out the precursor's ion (`[M+H]+`, `[M+Na]+`, `[M+H-H2O]+`, ...) from the
+   other envelopes in the scan, and flags Cl/Br from the isotope pattern,
+3. enumerates every formula within the mass tolerance (Böcker & Lipták's algorithm,
+   as in SIRIUS),
+4. ranks them by a log-posterior: chemical plausibility + mass error + isotope
+   pattern + MS2 evidence.
 
 ## Installation
+
 ```commandline
 pip install find-mfs
 ```
 
-## Example Usage:
-
-**Simple queries**
-```python
-# For simple queries, one can use this convenience function
-from find_mfs import find_chnops
-
-find_chnops(
-    mass=613.2391,         # Novobiocin [M+H]+ ion; C31H37N2O11+
-    charge=1,              # Charge should be specified - electron mass matters
-    error_ppm=5.0,         # Can also specify error_da instead
-                           # --- FORMULA FILTERS ----
-    check_octet=True,      # Candidates must obey the octet rule
-    filter_rdbe=(0, 20),   # Candidates must have 0 to 20 ring/double-bond equivalents
-    max_counts='C*H*N*O*P0S2'      # Element constraints: unlimited C/H/N/O,
-                                   # No phosphorous atoms, up to two sulfurs.
-)
-```
-Output:
-```
-FormulaSearchResults(query_mass=613.2391, n_results=38)
-
-Formula                   Error (ppm)     Error (Da)      RDBE
-----------------------------------------------------------------------
-[C6H25N30O4S]+                     -0.12       0.000073       9.5
-[C31H37N2O11]+                      0.14       0.000086      14.5
-[C14H29N24OS2]+                     0.18       0.000110      12.5
-[C16H41N10O11S2]+                   0.20       0.000121       1.5
-[C29H33N12S2]+                     -0.64       0.000392      19.5
-... and 33 more
-```
-**Batch Queries**
-```python
-# If processing many masses, it's better to instantiate a FormulaFinder object
-from find_mfs import FormulaFinder
-
-finder = FormulaFinder()
-finder.find_formulae(
-    mass=613.2391,         # Novobiocin [M+H]+ ion; C31H37N2O11+
-    charge=1,              
-    error_ppm=5.0,         
-    # ... etc
-)
-```
-**Including Isotope Envelope Information**
-
-If an isotope envelope is available, the candidate list can be dramatically
-reduced. 
+## From spectra
 
 ```python
-import numpy as np
+import find_mfs as fm
 
-# STEP 1: Retrieve isotope envelope from experimental data
-observed_envelope = np.array(
-    [  #  m/z    , relative intsy.
-        [613.2397,    1.00],
-        [614.2429,    0.35],
-        [615.2456,    0.10],
-    ]
-)
+spec = fm.spectra.read_mgf("tests/data/thiamphenicol.mgf")[0]   # example file in this repo
 
-# STEP 2: define isotope matching parameters
-from find_mfs import IsotopeMatchConfig
-iso_config = IsotopeMatchConfig(
-    envelope=observed_envelope,  # np.ndarray with an m/z column and an intensity column
-    mz_tolerance_da=0.1,         # Tolerance for aligning isotope signals. Should be very generous. Can also use mz_tolerance_ppm
-    minimum_rmse=0.05,           # Default is 0.05, i.e. instrument reproduces isotope envelope w/ 5% fidelity
+ann = fm.annotate(
+    spec.spec_arr,                 # MS1 scan; an MS2 spectrum can go second
+    precursor_mz=356.0126,         # omit to take the tallest envelope
+    ppm=8,
+    halogen_cap="Cl4Br3",          # allow up to 4 Cl / 3 Br if the envelope looks halogenated
+    noise=fm.NoiseThreshold(min_rel=0.005),
 )
-
-# STEP 3: include isotope matching parameters when performing a search
-from find_mfs import FormulaFinder
-finder = FormulaFinder()
-finder.find_formulae(
-    mass=613.2391,         # Novobiocin [M+H]+ ion; C31H37N2O11+
-    charge=1,              # Charge should be specified - electron mass matters
-    error_ppm=3.0,         # Can also specify error_da instead
-                           # --- FORMULA FILTERS ----
-    check_octet=True,      # Candidates must obey the octet rule
-    filter_rdbe=(0, 20),   # Candidates must have 0 to 20 ring/double-bond equivalents
-    max_counts={
-        'P': 0,            # Candidates must not have any phosophorous atoms
-        'S': 2,            # Candidates can have up to two sulfur atoms
-    },
-    isotope_match=iso_config,
-)
+ann.ion, ann.M, ann.halogen_detected, ann.elements
+# (Ion('[M+H]+'), 355.0053, True, 'CHNOPSClBr')
+print(ann.candidates.to_table(max_rows=3))
 ```
-Output:
 ```
-FormulaSearchResults(query_mass=613.2391, n_results=5)
-
-Formula                   Error (ppm)     Error (Da)      RDBE       Iso. Matches   Iso. RMSE 
-------------------------------------------------------------------------------------------------------
-[C31H37N2O11]+                      0.14       0.000086      14.5           3/3    0.0121
-[C23H41N4O13S]+                    -0.92       0.000565       5.5           3/3    0.0478
-[C24H37N8O9S]+                      1.26       0.000772      10.5           3/3    0.0311
-[C32H33N6O7]+                       2.32       0.001424      19.5           3/3    0.0230
-[C25H33N12O5S]+                     3.44       0.002110      15.5           3/3    0.0146
+Formula                   Ion                Error (ppm)      Error (Da)       RDBE   Chem.Prior     Iso.LL    Mass.LL     Log.Post
+-----------------------------------------------------------------------------------------------------------------------------------
+C12H15Cl2NO5S             [M+H]+                   -1.47       -0.000524        5.0        -0.25      -0.00      -0.04        -0.29
+C13H11Cl2N5OS             [M+H]+                    2.28        0.000813       10.0        -0.38      -0.00      -0.10        -0.49
+C15H13Cl2N2O2S            [M+H]+                    6.06        0.002156        9.5        -0.13      -0.02      -0.73        -0.89
+... and 1017 more
 ```
 
-**Ranking Candidates by Plausibility**
+The true formula (thiamphenicol, `C12H15Cl2NO5S`) ranks first.
 
-Even after filtering, the candidate list often includes chemically unintuitive 
-MF candidates. This package includes a method for scoring formula plausiblity.
-This is done in the form of a Bayesian prior - a Gaussian Mixture Model. By default,
-`find-mfs` bundles a GMM trained on the [COCONUT](https://coconut.naturalproducts.net/) 
-natural-products database.
+- **Every parameter is an argument of `annotate()`** (element bounds, tolerances,
+  grouping, scoring weights; see its docstring). Nothing is configured globally, and
+  `ann.ctx` records exactly which parameters produced the result. `ann.elements` and
+  `ann.halogen_detected` say what was actually searched after halogen widening.
+- **Without MS1**, pass `precursor_mz` (and `ion` if you know it; otherwise every
+  ion in `ions` is searched).
+- **With MS2**, pass the spectrum and a scorer that has an MS2 model:
+  ```python
+  from find_mfs.ms2 import MistNetNumpy
+  scorer = fm.FormulaScorer(ms2_model=MistNetNumpy.default())
+  ann = fm.annotate(ms1, ms2, scorer=scorer)
+  ```
+  The bundled MS2 model is a numpy port of MIST-CF's network (positive mode,
+  7 ion types).
 
-The prior can be combined with mass error (and isotope RMSE, if available) to re-rank 
-formula candidates by the overall best fit.
+## From a mass
 
 ```python
-from find_mfs import FormulaFinder, FormulaPrior
+import find_mfs as fm
 
-finder = FormulaFinder()
-results = finder.find_formulae(
-    mass=613.2391, charge=1, error_ppm=5.0,
-    check_octet=True, filter_rdbe=(0, 20),
-    max_counts='C*H*N*O*P0S2',
+fm.find_formulae(
+    613.2391, '[M+H]+',            # novobiocin [M+H]+; candidates are the neutral M
+    ppm=5,                         # or da=; the wider window wins
+    check_octet=True,              # the ion must be even-electron
+    filter_rdbe=(0, 20),
+    max_counts='C*H*N*O*P0S2',     # element bounds; also the element set (no P, <= 2 S)
 )
+```
+```
+FormulaSearchResults(query_mz=613.2391, ions=[[M+H]+], n_results=39)
 
-# Score with the bundled COCONUT-trained prior, then rank by posterior
-prior = FormulaPrior.default()          # no corpus or fitting needed
-prior.score_results(
-  results,
-  mass_sigma_ppm=2.0,  # Expected mass error of instrument
-  isotope_sigma=0.05,  # Expected isotope fidelity of instrument (5%)
-)
-
-ranked = results.sort_by_posterior()
-print(ranked.to_table())
+Formula                   Ion                Error (ppm)      Error (Da)       RDBE
+-----------------------------------------------------------------------------------
+C6H24N30O4S               [M+H]+                   -0.12       -0.000073       10.0
+C31H36N2O11               [M+H]+                    0.14        0.000086       15.0
+C14H28N24OS2              [M+H]+                    0.18        0.000110       13.0
+C16H40N10O11S2            [M+H]+                    0.20        0.000121        2.0
+C29H32N12S2               [M+H]+                   -0.64       -0.000392       20.0
+... and 34 more
 ```
 
-Output:
+`FormulaSearchResults` is a column store (`.counts`, `.error_ppm`, `.rdbe`,
+`.scores`, ...): index it for a `FormulaCandidate`, slice or filter it for another
+`FormulaSearchResults`, or call `.to_dataframe()`.
+
+## How candidates are ranked
+
 ```
-Formula                       Error (ppm)      Error (Da)       RDBE      Prior
--------------------------------------------------------------------------------
-[C31H37N2O11]+                       0.14        0.000086       14.5      33.49
-[C32H33N6O7]+                        2.32        0.001424       19.5      31.59
-[C27H33N8O9]+                       -4.24       -0.002599       15.5      31.58
-[C32H41N2O6S2]+                      1.56        0.000956       13.5      18.75
-[C19H41N4O18]+                       3.16        0.001937        1.5      18.71
-... and 18 more
+log_posterior = chem_logprior     # P(formula): chemical plausibility
+              + mass_loglik       # P(measured mass | formula)
+              + iso_loglik        # P(isotope envelope | formula)
+              + ms2_loglik        # P(formula | MS2), normalized over the candidate set
 ```
-The true formula (novobiocin, `C31H37N2O11`) now ranks first.
 
-> Want a prior tuned to your own chemistry? Train one on any corpus of formula
-> strings with `FormulaPrior().fit(my_formulae)`. Use `sort_by_prior()` to rank
-> by the prior alone, ignoring mass error.
+- **`chem_logprior`**: a Gaussian mixture model over composition features (H/C,
+  O/C, heteroatom counts, RDBE, ...), fit separately to halogenated and
+  halogen-free formulae. It acts as a gate: it only penalizes implausible formulae
+  instead of rewarding typical ones. The bundled model is trained on the
+  [COCONUT](https://coconut.naturalproducts.net/) natural-products database; fit
+  your own with `fm.FormulaScorer.from_corpus(formulas_or_path)`.
+- **`mass_loglik`**: a Gaussian penalty on the ppm error.
+- **`iso_loglik`**: a SIRIUS-style isotope match (per-peak mass and intensity tail
+  probabilities, combined with Fisher's method), simulated with IsoSpecPy.
+- **`ms2_loglik`**: the MS2 model's logits, softmax-normalized over the current
+  candidates at ranking time.
 
-### Jupyter Notebook:
-See [this Jupyter notebook](docs/basic_usage.ipynb) for more thorough examples/demonstrations
+The maths, and every knob, are in [docs/scoring.md](docs/scoring.md).
 
----
-**If you use this package, make sure to cite:**
-- [Böcker & Lipták, 2007](https://link.springer.com/article/10.1007/s00453-007-0162-8) - this package uses their algorithm for formula finding...
-    - ...as implemented in SIRIUS: [Böcker et. al., 2008](https://academic.oup.com/bioinformatics/article/25/2/218/218950)
-- [Łącki, Valkenborg & Startek 2020](https://pubs.acs.org/doi/10.1021/acs.analchem.0c00959) - this package uses IsoSpecPy to quickly simulate isotope envelopes
-- [Gohlke, 2025](https://zenodo.org/records/17059777) - this package uses `molmass`, which provides very convenient methods for handling chemical formulae
+**Bring your own MS2 model.** Any object with this method can be passed as
+`FormulaScorer(ms2_model=...)`:
 
+```python
+def logits(self, counts, symbols, ion, ms2_peaks, *, precursor_mz, instrument,
+           frag_ppm, batch_size) -> np.ndarray: ...
+```
 
-## Contributing
+`counts` is an (N, E) array of candidate element counts (columns `symbols`), all
+sharing one `Ion`. Return one logit per row, or NaN where the model can't score.
 
-Contributions are welcome. Here's a list of features I feel should be implemented eventually.
-The bold items are what I'm currently working on.
-- ~~Statistics-based isotope envelope fitting~~
-- ~~Fragmentation constraints~~
-- ~~Bayesian formula candidate ranking~~
-- Spectrum parsing (in progress)
-- Element ratio constraints
-- GUI app
+## Lower-level pieces
+
+| | |
+|---|---|
+| `fm.Formula("C6H12O6")` | Formula: `.counts`, `.charge`, `.monoisotopic_mass`, `.formula` |
+| `fm.Ion("[M+H]+")` | Ion species: `.mz(M)`, `.neutral_mass(mz)`; `[M+NH4]+ == [M+H3N+H]+` |
+| `fm.FormulaFinder("CHNOPS")` / `fm.get_finder(...)` | Mass decomposition for one element set (`get_finder` caches) |
+| `fm.FormulaScorer` | Holds the chemical prior and MS2 model; `.score(results, ...)` fills `results.scores` |
+| `fm.spectra` | MGF reading, envelope grouping (`group_signals`), the mass-difference network (`solve_for_base`), halogen detection |
+| `fm.isotopes` | Isotope envelope simulation |
+
+## Citing
+
+If you use `find-mfs`, please cite the work it builds on:
+
+- [Böcker & Lipták, 2007](https://link.springer.com/article/10.1007/s00453-007-0162-8): the mass decomposition algorithm,
+  as implemented in SIRIUS: [Böcker et al., 2009](https://academic.oup.com/bioinformatics/article/25/2/218/218950)
+  (also the basis of the isotope likelihood)
+- [Łącki, Valkenborg & Startek, 2020](https://pubs.acs.org/doi/10.1021/acs.analchem.0c00959): IsoSpecPy, used to simulate isotope envelopes
+- [Gohlke, 2025](https://zenodo.org/records/17059777): `molmass`, the source of element and isotope data
+- Sorokina et al., 2021, *J. Cheminform.*: "COCONUT online: Collection of Open Natural Products database", the bundled prior's training data
+- Goldman et al., *J. Chem. Inf. Model.*: "MIST-CF: Chemical formula inference from tandem mass spectra", the bundled MS2 model
 
 ## License
 
-This project is distributed under the GPL-3 license.
+GPL-3.0-or-later.

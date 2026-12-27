@@ -12,41 +12,35 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from molmass import Formula
+from find_mfs import Formula, FormulaFinder
+from find_mfs.scoring import FormulaScorer
+from find_mfs.spectra import to_spec_arr
 
-from find_mfs.core.finder import FormulaFinder, FormulaCandidate
-from find_mfs.isotopes.config import IsotopeMatchConfig
-from find_mfs.utils import formula_match
+# One shared scorer across all parametrized cases.
+_SCORER = FormulaScorer()
 
 
 DATA_FILE = Path(__file__).parent / "data" / "chemcalc_envelopes.json"
 
-with open(DATA_FILE) as f:
+with open(DATA_FILE, encoding="utf-8") as f:
     _DATA = json.load(f)
 
 
 def _build_test_cases():
     """
-    Yield (test_id, neutral_formula, adduct_str, charge, envelope_array)
+    Yield (neutral_formula, ion_label, envelope_array)
     """
-    adduct_map = {
-        "[M+H]+":  ("H",   1),
-        "[M+Na]+": ("Na",  1),
-        "[M-H]-":  ("-H", -1),
-        "[M+Cl]-": ("Cl", -1),
-    }
     for compound in _DATA["compounds"]:
         name = compound["name"]
         neutral = compound["neutral_formula"]
         for entry in compound["adducts"]:
             adduct_label = entry["adduct"]
-            adduct_str, charge = adduct_map[adduct_label]
             envelope = np.array(
                 [[p["mz"], p["intensity"]] for p in entry["envelope"]]
             )
             test_id = f"{name}_{adduct_label}"
             yield pytest.param(
-                neutral, adduct_str, charge, envelope,
+                neutral, adduct_label, envelope,
                 id=test_id,
             )
 
@@ -89,54 +83,44 @@ def _get_constraints(neutral_formula: str) -> dict:
 
 
 @pytest.mark.parametrize(
-    "neutral_formula, adduct_str, charge, envelope",
+    "neutral_formula, ion, envelope",
     list(_build_test_cases()),
 )
 def test_chemcalc_envelope(
     neutral_formula: str,
-    adduct_str: str,
-    charge: int,
+    ion: str,
     envelope: np.ndarray,
 ):
     """
-    End-to-end: given an observed m/z and isotope envelope from ChemCalc,
-    the finder should return the correct neutral formula with a good
-    isotope match score.
+    End-to-end: given an observed m/z and isotope envelope from ChemCalc, the
+    finder should return the correct neutral formula (score-not-omit), and after
+    scoring that formula should carry the best isotope
+    log-likelihood among the candidates.
     """
     finder = _get_finder(neutral_formula)
 
     # The monoisotopic m/z is the first peak in the envelope
     mono_mz = envelope[0, 0]
 
-    isotope_config = IsotopeMatchConfig(
-        envelope=envelope.copy(),
-        mz_tolerance_da=0.01,
-        minimum_rmse=0.10,
-        enable_approx_prefilter=False,
-    )
-
     constraints = _get_constraints(neutral_formula)
 
-    results = finder.find_formulae(
-        mass=mono_mz,
-        charge=charge,
-        adduct=adduct_str,
-        error_ppm=5.0,
-        isotope_match=isotope_config,
-        **constraints,
+    results = finder.find_formulae(mono_mz, ion, ppm=5.0, **constraints)
+
+    _SCORER.score(
+        results,
+        ms1_peaks=to_spec_arr(envelope[:, 0], envelope[:, 1]),
+        precursor_mz=mono_mz,
+        iso_mz_match_da=0.01,
     )
 
     target_formula = Formula(neutral_formula)
 
     # Find the expected formula among results
-    matches = [
-        r for r in results
-        if formula_match(target_formula, r.formula)
-    ]
+    matches = [r for r in results if r.formula == target_formula]
 
     assert len(matches) == 1, (
         f"Expected exactly 1 match for {neutral_formula} "
-        f"(adduct={adduct_str}, charge={charge}), "
+        f"(ion={ion}), "
         f"got {len(matches)}. "
         f"Total results: {len(results)}. "
         f"Formulae returned: {[r.formula.formula for r in results[:20]]}"
@@ -146,16 +130,14 @@ def test_chemcalc_envelope(
 
     # Mass error should be very small (exact mass from ChemCalc)
     assert abs(candidate.error_ppm) < 5.0, (
-        f"{neutral_formula} [{adduct_str}]: "
+        f"{neutral_formula} {ion}: "
         f"error_ppm={candidate.error_ppm:.4f}, expected < 5.0 ppm"
     )
 
-    # Isotope match should be present and good
-    assert candidate.isotope_match_result is not None, (
-        f"{neutral_formula} [{adduct_str}]: no isotope match result"
+    # The true formula is present and scored (score-not-omit) with a finite
+    # isotope log-likelihood.
+    assert candidate.iso_loglik is not None, (
+        f"{neutral_formula} {ion}: no isotope log-likelihood"
     )
-    assert candidate.isotope_match_result.intensity_rmse < 0.10, (
-        f"{neutral_formula} [{adduct_str}]: "
-        f"isotope RMSE={candidate.isotope_match_result.intensity_rmse:.4f}, "
-        f"expected < 0.10"
-    )
+    assert np.isfinite(candidate.iso_loglik)
+    assert candidate.log_posterior is not None

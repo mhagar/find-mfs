@@ -28,8 +28,8 @@ def bench_find_formulae(
     for i in range(warmup + n_runs):
         t0 = time.perf_counter()
         results = finder.find_formulae(
-            mass=mass,
-            error_ppm=error_ppm,
+            mass,
+            ppm=error_ppm,
             filter_rdbe=filter_rdbe,
             check_octet=check_octet,
         )
@@ -55,10 +55,7 @@ def main():
     finder = FormulaFinder('CHNOPS')
     print(f"  init: {(time.perf_counter() - t0)*1000:.1f} ms\n")
 
-    # Warm up Numba JIT
-    print("Warming up Numba JIT...")
-    finder.find_formulae(mass=100.0, error_ppm=5.0)
-    print()
+    finder.find_formulae(100.0, ppm=5.0)  # warm-up
 
     configs = [
         {

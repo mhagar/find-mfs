@@ -3,11 +3,9 @@ Tests for isotope envelope functionality.
 """
 
 import numpy as np
-from molmass import Formula
-from find_mfs.isotopes.envelope import (
-    get_isotope_envelope,
-    match_isotope_envelope,
-)
+from find_mfs import Formula
+from find_mfs.isotopes.envelope import get_isotope_envelope
+from find_mfs.spectra import to_spec_arr
 
 NOVOBIOCIN = "C31H36N2O11"
 VANCOMYCIN = "C66H75Cl2N9O24"
@@ -49,36 +47,47 @@ class TestIsotopeEnvelope:
         # All other peaks should be higher than 0.0
         assert envelope[:, 1].min() > 0.0
 
-    def test_match_isotope_envelope(self):
+    def test_isotope_loglik_self_match_is_perfect(self):
         """
-        Test isotope envelope matching with RMSE scoring
+        Feeding a formula's own simulated envelope back as the observed data
+        should yield an (essentially) perfect isotope log-likelihood (~0).
         """
-        novobiocin_envelope = get_isotope_envelope(
-            formula=Formula(NOVOBIOCIN),
+        from find_mfs.scoring.likelihoods import isotope_loglik
+
+        novobiocin = Formula(NOVOBIOCIN)
+        envelope = get_isotope_envelope(
+            formula=novobiocin,
             mz_tolerance=0.05,
             threshold=0.001,
         )
-
-        # Should match itself perfectly (RMSE ~ 0)
-        match_result = match_isotope_envelope(
-            formula=Formula(NOVOBIOCIN),
-            observed_envelope=novobiocin_envelope,
-            mz_match_tolerance=0.01,
+        self_ll = isotope_loglik(
+            novobiocin, to_spec_arr(envelope[:, 0], envelope[:, 1]),
+            mz_match_da=0.01,
         )
-        assert match_result.predicted_envelope.ndim == 2
-        assert match_result.predicted_envelope.shape[1] == 2
-        assert match_result.predicted_envelope.shape[0] > 0
-        assert match_result.match_fraction == 1.0
-        assert match_result.intensity_rmse < 0.01
+        assert self_ll is not None
+        assert self_ll > -1e-6  # ~0, best possible
 
-        # Should not match well with different formula (higher RMSE)
-        cross_result = match_isotope_envelope(
-            formula=Formula(VANCOMYCIN),
-            observed_envelope=novobiocin_envelope,
-            mz_match_tolerance=0.01,
-        )
-        assert cross_result.match_fraction < 1.0
-        assert cross_result.intensity_rmse > match_result.intensity_rmse
+    def test_isotope_loglik_penalizes_wrong_intensities(self):
+        """
+        A formula scored against its own simulated envelope (self-match) should
+        score higher (closer to 0) than a different, near-isobaric formula whose
+        isotope pattern is genuinely different at the same nominal m/z positions.
+        """
+        from find_mfs.scoring.likelihoods import isotope_loglik
+
+        # Same C/H skeleton, S vs O2 swapped (~0.018 Da apart) so predicted peaks
+        # land in the same m/z neighborhood, but sulfur's ~4.2% 34S gives `good`
+        # a much stronger M+2 than the sulfur-free `bad` formula can reproduce.
+        good = Formula("C10H12O4S")
+        bad = Formula("C10H12O6")
+        observed_raw = get_isotope_envelope(good, mz_tolerance=0.05, threshold=0.001)
+        observed = to_spec_arr(observed_raw[:, 0], observed_raw[:, 1])
+
+        good_ll = isotope_loglik(good, observed, mz_match_da=0.025)
+        bad_ll = isotope_loglik(bad, observed, mz_match_da=0.025)
+
+        assert good_ll is not None and bad_ll is not None
+        assert good_ll > bad_ll
 
     def test_get_isotope_envelope_charged_formula_mz_alignment(self):
         # Ensure charge handling matches molmass conventions and that

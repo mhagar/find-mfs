@@ -28,7 +28,7 @@ def read_mgf(
     spectra: list[MGFSpectrum] = []
     path = Path(path)
 
-    with path.open() as fh:
+    with path.open(encoding="utf-8") as fh:
         in_block = False
         metadata: dict[str, str] = {}
         mzs: list[float] = []

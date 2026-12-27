@@ -43,8 +43,23 @@ def to_spec_arr(
 # -- Spectrum cleaning ---------------------------------------------------------
 def normalize(
     spec_arr: SpectrumArray,
-    window: tuple[float, float] = (0, 100)
+    base: float = 1.0,
 ) -> SpectrumArray:
+    """
+    Scale intensities so the tallest (base) peak equals `base`.
+
+    Base-peak-1.0 is the library-wide convention: it is what the isotope
+    matching and the MS2 reranker both expect, and what `build_spectrum`
+    produces.
+
+    Args:
+        spec_arr: spectrum to normalize. Not modified in place.
+        base: intensity assigned to the tallest peak.
+
+    Returns:
+        A normalized copy. Returned unchanged if empty or if all
+        intensities are non-positive.
+    """
     if spec_arr.size == 0:
         return spec_arr
 
@@ -53,56 +68,66 @@ def normalize(
         return spec_arr
 
     out = spec_arr.copy()
-    out['intsy'] = (
-        out['intsy']
-        / max_intsy * (window[1] - window[0])
-    )
+    out['intsy'] = out['intsy'] / max_intsy * base
     return out
 
 
-def trim_envelope_left(peaks: SpectrumArray) -> SpectrumArray:
+def build_spectrum(
+    mz: Iterable[float],
+    intsy: Iterable[float],
+    *,
+    normalize_intensity: bool = True,
+    drop_zero: bool = True,
+) -> SpectrumArray:
     """
-    Trim peaks below the base (tallest) peak in an envelope.
+    Build a sorted, base-peak-normalized SpectrumArray from parallel arrays.
 
-    Discards any peaks with m/z lower than the most intense peak,
-    which removes minor in-source fragment signals (e.g. -H2 losses)
-    that get incorrectly grouped into the envelope.
+    This is the canonical way to get raw peak data into the library. Prefer it
+    over calling `to_spec_arr` directly, which does no cleaning and no sorting.
 
-    TODO: This assumes monoisotopic = base peak, which fails for
-    high-MW compounds (>~1000 Da) where M+1 or M+2 can be tallest.
+    Args:
+        mz: m/z values.
+        intsy: intensities, same length as `mz`.
+        normalize_intensity: scale so the base peak is 1.0. Leave this on for
+            anything that consumes relative intensities -- isotope matching and
+            the MS2 reranker both assume the base-peak-1.0 convention, and the
+            reranker in particular feeds intensity straight into a trained
+            network, so a different scale silently degrades its scores.
+        drop_zero: discard non-positive-intensity peaks first.
+
+    Returns:
+        SpectrumArray sorted by ascending m/z.
+
+    Raises:
+        ValueError: if `mz` and `intsy` have different lengths.
     """
-    if len(peaks) == 0:
-        return peaks
-    order = np.argsort(peaks['mz'])
-    sorted_peaks = peaks[order]
-    base_idx = np.argmax(sorted_peaks['intsy'])
-    return sorted_peaks[base_idx:]
+    mz = np.asarray(mz, dtype=np.float64)
+    intsy = np.asarray(intsy, dtype=np.float64)
+    if mz.shape != intsy.shape:
+        raise ValueError(f"mz and intsy length mismatch: {mz.shape} vs {intsy.shape}")
+
+    if drop_zero:
+        keep = intsy > 0
+        mz, intsy = mz[keep], intsy[keep]
+
+    order = np.argsort(mz, kind="mergesort")
+    out = to_spec_arr(mz[order], intsy[order])
+    return normalize(out) if normalize_intensity else out
 
 
-def make_intensity_mask(
-    spec_arr: SpectrumArray,
-    min_intensity: float,
-) -> NDArray[np.bool_]:
+def spec_from_pairs(
+    peaks,
+    **kwargs,
+) -> SpectrumArray:
     """
-    True for peaks at or above min_intensity
-    """
-    return spec_arr['intsy'] >= min_intensity
+    Build a SpectrumArray from an `(N, 2)` `[[mz, intsy], ...]` array.
 
-
-def make_shoulder_mask(
-    spec_arr: SpectrumArray,
-    tol: float,
-) -> NDArray[np.bool_]:
+    Thin wrapper around `build_spectrum`; takes the same keyword arguments.
     """
-    True for peaks that are not a shoulder of a taller neighbour.
-    A peak is a shoulder if another peak within tol Da has higher intensity.
-    """
-    mz = spec_arr['mz']
-    intsy = spec_arr['intsy']
-    close = np.abs(mz[:, None] - mz[None, :]) <= tol  # (n, n)
-    np.fill_diagonal(close, False)
-    has_taller_neighbour = np.any(close & (intsy[None, :] > intsy[:, None]), axis=1)
-    return ~has_taller_neighbour
+    peaks = np.asarray(peaks, dtype=np.float64)
+    if peaks.ndim != 2 or peaks.shape[1] != 2:
+        raise ValueError(f"expected (N, 2) [mz, intsy] array, got {peaks.shape}")
+    return build_spectrum(peaks[:, 0], peaks[:, 1], **kwargs)
 
 
 # -- Isotope envelope detection ------------------------------------------------
@@ -171,20 +196,3 @@ def find_isotope_envelopes(
         envelope_id += 1
 
     return envelope_labels
-
-
-# -- Envelope statistics -------------------------------------------------------
-
-def _envelope_stats(
-    spec_arr: SpectrumArray,
-    envelope_labels: NDArray[np.intp],
-    n_envelopes: int,
-) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
-    """Return (mono_mz, max_intsy) arrays, one entry per envelope."""
-    mono_mz = np.zeros(n_envelopes)
-    max_intsy = np.zeros(n_envelopes)
-    for eid in range(n_envelopes):
-        peaks = spec_arr[envelope_labels == eid]
-        mono_mz[eid] = peaks['mz'].min()
-        max_intsy[eid] = peaks['intsy'].max()
-    return mono_mz, max_intsy

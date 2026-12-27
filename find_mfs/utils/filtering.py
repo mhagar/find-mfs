@@ -1,20 +1,20 @@
 """
-This module contains functions for checking molecular formulae against
-Senior's theorem, and the octet rule
+Chemical validity rules: ring and double bond equivalents (RDBE), octet rule.
 """
 from __future__ import annotations
 
-from typing import Optional, TYPE_CHECKING
-
-from molmass import Formula, CompositionItem
+from typing import TYPE_CHECKING, Optional
 
 if TYPE_CHECKING:
-    from ..core.light_formula import LightFormula
+    from ..core._formula import Formula
+    from ..core.ion import Ion
 
+# Bonding electrons (valence) per element, for RDBE
 BOND_ELECTRONS: dict[str, int] = {
     'H': 1,
     'Li': 1,
     'Na': 1,
+    'K': 1,
     'C': 4,
     'N': 3,
     'O': 2,
@@ -28,95 +28,53 @@ BOND_ELECTRONS: dict[str, int] = {
     'B': 3,
 }
 
-def passes_octet_rule(
-    formula: Formula | LightFormula,
-) -> bool:
-    """
-    Check if a molecular formula satisfies the octet rule.
 
-    Args:
-        formula: Molecular formula object
-
-    Returns:
-        True if formula satisfies octet rule, False otherwise
+def get_rdbe(formula: Formula) -> Optional[float]:
     """
-    # Calculate RDBE
+    Ring and Double Bond Equivalents of a formula, or None if it contains an
+    element without a known valence (see `BOND_ELECTRONS`).
+
+        RDBE = 0.5 * sum(n_i * (b_i - 2)) + 1
+
+    with n_i atoms of valence b_i (C: +1, H: -0.5, N: +0.5, O/S: 0 per atom).
+    Assumes typical valences: no sulfoxides/sulfones, hypervalent P, radicals.
+
+    See: Badertscher, M. et al. (2001), doi: 10.1021/ci000135o
+    """
+    total = 0
+    for symbol, count in formula.counts.items():
+        b = BOND_ELECTRONS.get(symbol)
+        if b is None:
+            return None
+        total += count * (b - 2)
+    return 0.5 * total + 1
+
+
+def passes_octet_rule(formula: Formula) -> bool:
+    """
+    True if the formula is an even-electron species: integer RDBE for even
+    charge (incl. neutral), half-integer RDBE for odd charge.
+    """
     rdbe = get_rdbe(formula)
     if rdbe is None:
         return False
+    return _is_half_integer(rdbe) == (abs(formula.charge) % 2 == 1)
 
-    # Return true/false depending on charge and whether rdbe is integer
-    charge = formula.charge
-    if abs(charge) % 2.0 == 0.0:
-        # charge is even; rdbe should be integer
-        return not _is_half_integer(rdbe)
 
-    elif abs(charge) % 2.0 == 1.0:
-        # charge is odd; rdbe should be half-integer
-        return _is_half_integer(rdbe)
-
-    else:
-        raise ValueError(f"Invalid charge: {charge}")
-
-def get_rdbe(
-        formula: Formula | LightFormula,
-) -> Optional[float]:
+def core_rdbe_is_integer(ion: Ion) -> bool:
     """
-    Calculate Ring and Double Bond Equivalents (RDBE) for a molecular formula.
+    Whether the neutral core M of an even-electron ion has integer RDBE.
 
-    ***NOTE***: This assumes no funny business is going on! i.e.
-    no sulfoxides/sulfones, phosphine stuff, radicals, etc.
-    This calculation should not be used in those cases.
-
-    Formula:
-        RDBE = 0.5 × Σ[n_i × (b_i - 2)] + 1
-
-    where n_i is the number of atoms with b_i bonding electrons.
-
-    For typical organic elements:
-        - C: b=4, contributes +1 per carbon
-        - H: b=1, contributes -0.5 per hydrogen
-        - N: b=3, contributes +0.5 per nitrogen
-        - O, S: b=2, contributes 0
-
-    See:
-    A Novel Formalism To Characterize the Degree of Unsaturation of
-    Organic Molecules. Badertscher, M. et al. (2001)
-    doi: 10.1021/ci000135o
-
-    Args:
-        formula: molmass.Formula instance
-
-    Returns:
-        RDBE value as float, or None if formula contains unhandled element
+    The ion's RDBE is M's plus the half-units its added/removed atoms contribute
+    (H, Na, Cl: 0.5 each); an even-electron ion has integer RDBE iff its charge
+    is even. So [M+H]+ and [M-H]- need integer-RDBE M, while [M]+ (the m/z is
+    itself an even-electron cation) needs half-integer M.
     """
-    n_b_sub_2: list[int] = []
-    for element in formula.composition().values():
-        element: CompositionItem
-
-        if element.symbol == 'e-':
-            continue
-
-        count = element.count
-        num_bond_eles = get_bond_electrons(element.symbol)
-
-        if not num_bond_eles:
-            return None
-
-        n_b_sub_2.append(
-            count * (num_bond_eles - 2)
-        )
-
-    return (0.5 * sum(n_b_sub_2)) + 1
-
-def get_bond_electrons(
-    symbol: str,
-) -> Optional[int]:
-    return BOND_ELECTRONS.get(symbol, None)
-
-def _is_half_integer(
-    x: float
-) -> bool:
-    return (2*x) % 2 == 1
+    # Atoms of unknown valence in an adduct are almost always metal cations: treat as monovalent
+    delta = sum(c * (BOND_ELECTRONS.get(s, 1) - 2) for s, c in ion.delta.items())
+    delta_is_half = abs(delta) % 2 == 1  # delta is in half-units
+    return (abs(ion.charge) % 2 == 0) != delta_is_half
 
 
+def _is_half_integer(x: float) -> bool:
+    return (2 * x) % 2 == 1

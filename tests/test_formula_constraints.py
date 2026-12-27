@@ -1,6 +1,6 @@
 """
 Tests for using formula strings as min_counts/max_counts constraints
-in FormulaFinder.find_formulae() and find_chnops().
+in FormulaFinder.find_formulae() and find_formulae().
 
 This covers the MS/MS fragment searching use case where a parent ion
 formula is given as max_counts so that fragment candidates are
@@ -9,19 +9,19 @@ constrained to be elemental subsets of the parent.
 import time
 
 import pytest
-from molmass import Formula
+from find_mfs import Formula
 
 import find_mfs
-from find_mfs import FormulaFinder, FormulaSearchResults, find_chnops
+from find_mfs import FormulaFinder, FormulaSearchResults, find_formulae
 from find_mfs.utils.formulae import to_bounds_dict
 
 
 @pytest.fixture(autouse=True)
-def reset_chnops_singleton():
-    """Reset the module-level singleton before each test."""
-    find_mfs._default_chnops_finder = None
+def reset_finder_cache():
+    """Reset the shared finder cache before and after each test."""
+    find_mfs.get_finder.cache_clear()
     yield
-    find_mfs._default_chnops_finder = None
+    find_mfs.get_finder.cache_clear()
 
 
 @pytest.fixture(scope="module")
@@ -39,9 +39,8 @@ class TestNovobiocinFragment:
 
     def test_finds_single_result(self, finder):
         results = finder.find_formulae(
-            mass=189.09133,
-            charge=1,
-            error_ppm=5.0,
+            189.09133, '[M]+',
+            ppm=5.0,
             max_counts='C31H37N2O11',
             check_octet=True,
             filter_rdbe=(0, 20),
@@ -54,25 +53,23 @@ class TestNovobiocinFragment:
 
     def test_correct_formula(self, finder):
         results = finder.find_formulae(
-            mass=189.09133,
-            charge=1,
-            error_ppm=5.0,
+            189.09133, '[M]+',
+            ppm=5.0,
             max_counts='C31H37N2O11',
             check_octet=True,
             filter_rdbe=(0, 20),
         )
         result = results[0]
-        # C12H13O2 with +1 charge
+        # The m/z is the even-electron cation C12H13O2+
         expected = Formula('[C12H13O2]+')
-        assert result.formula.formula == expected.formula, (
-            f"Expected {expected.formula}, got {result.formula.formula}"
+        assert result.ion_formula == expected, (
+            f"Expected {expected}, got {result.ion_formula}"
         )
 
     def test_error_ppm_value(self, finder):
         results = finder.find_formulae(
-            mass=189.09133,
-            charge=1,
-            error_ppm=5.0,
+            189.09133, '[M]+',
+            ppm=5.0,
             max_counts='C31H37N2O11',
             check_octet=True,
             filter_rdbe=(0, 20),
@@ -93,19 +90,18 @@ class TestGlucoseFragment:
         water_loss_mass = Formula('[C6H11O5]+').monoisotopic_mass
 
         results = finder.find_formulae(
-            mass=water_loss_mass,
-            charge=1,
-            error_ppm=5.0,
+            water_loss_mass, '[M]+',
+            ppm=5.0,
             max_counts='C6H13O6',
         )
         assert isinstance(results, FormulaSearchResults)
         assert len(results) > 0, "Should find at least one fragment"
         assert any(
-            r.formula.formula == Formula('[C6H11O5]+').formula
+            r.ion_formula == Formula('[C6H11O5]+')
             for r in results
         ), (
             f"Expected C6H11O5+ among results, got: "
-            f"{[r.formula.formula for r in results]}"
+            f"{[r.ion_formula for r in results]}"
         )
 
 
@@ -120,17 +116,14 @@ class TestSubsetCorrectness:
         )
 
         results = finder.find_formulae(
-            mass=189.09133,
-            charge=1,
-            error_ppm=10.0,
+            189.09133, '[M]+',
+            ppm=10.0,
             max_counts=parent,
         )
         assert len(results) > 0
 
         for result in results:
-            composition = {
-                k: v.count for k, v in result.formula.composition().items()
-            }
+            composition = result.formula.counts
             for element, max_count in parent_counts.items():
                 actual = composition.get(element, 0)
                 assert actual <= max_count, (
@@ -146,13 +139,13 @@ class TestDictStringEquivalence:
     def test_sucrose_constraint_equivalence(self, finder):
         mass = 150.0
         string_results = finder.find_formulae(
-            mass=mass,
-            error_ppm=10.0,
+            mass,
+            ppm=10.0,
             max_counts='C12H22O11',
         )
         dict_results = finder.find_formulae(
-            mass=mass,
-            error_ppm=10.0,
+            mass,
+            ppm=10.0,
             max_counts={'C': 12, 'H': 22, 'O': 11, 'N': 0, 'P': 0, 'S': 0},
         )
         str_formulae = sorted(r.formula.formula for r in string_results)
@@ -169,15 +162,13 @@ class TestMinCountsAsString:
 
     def test_min_carbons(self, finder):
         results = finder.find_formulae(
-            mass=150.0,
-            error_ppm=10.0,
+            150.0,
+            ppm=10.0,
             min_counts='C5',
         )
         assert len(results) > 0
         for result in results:
-            composition = {
-                k: v.count for k, v in result.formula.composition().items()
-            }
+            composition = result.formula.counts
             c_count = composition.get('C', 0)
             assert c_count >= 5, (
                 f"Formula {result.formula.formula} has {c_count} carbons, "
@@ -194,8 +185,8 @@ class TestWildcardConstraint:
 
     def test_wildcard_leaves_element_unbounded(self, finder):
         results = finder.find_formulae(
-            mass=300.0,
-            error_ppm=10.0,
+            300.0,
+            ppm=10.0,
             max_counts='C20H40O*',
         )
         # O* means oxygen is unbounded — the parsed dict should have O=inf
@@ -209,9 +200,7 @@ class TestWildcardConstraint:
 
         # Results should have no N, P, S but may have any amount of O
         for result in results:
-            composition = {
-                k: v.count for k, v in result.formula.composition().items()
-            }
+            composition = result.formula.counts
             assert composition.get('N', 0) == 0
             assert composition.get('P', 0) == 0
             assert composition.get('S', 0) == 0
@@ -223,15 +212,13 @@ class TestZeroCounts:
     def test_zero_excludes_elements(self, finder):
         # N* and O* leave those unbounded; P0 and S0 forbid them
         results = finder.find_formulae(
-            mass=200.0,
-            error_ppm=10.0,
+            200.0,
+            ppm=10.0,
             max_counts='C20H40N*O*P0S0',
         )
         assert len(results) > 0
         for result in results:
-            composition = {
-                k: v.count for k, v in result.formula.composition().items()
-            }
+            composition = result.formula.counts
             assert composition.get('P', 0) == 0, (
                 f"Formula {result.formula.formula} contains P"
             )
@@ -248,8 +235,8 @@ class TestTightConstraint:
         # CH4 monoisotopic mass = ~16.031 Da (neutral)
         ch4_mass = Formula('CH4').monoisotopic_mass
         results = finder.find_formulae(
-            mass=ch4_mass,
-            error_ppm=5.0,
+            ch4_mass,
+            ppm=5.0,
             max_counts='CH4',
         )
         assert len(results) >= 1
@@ -266,8 +253,8 @@ class TestEmptyResults:
 
     def test_impossible_constraint_gives_empty(self, finder):
         results = finder.find_formulae(
-            mass=500.0,
-            error_ppm=5.0,
+            500.0,
+            ppm=5.0,
             max_counts='CH4',
         )
         assert len(results) == 0
@@ -283,9 +270,8 @@ class TestPerformance:
     def test_300da_fragment_search_under_200ms(self, finder):
         start = time.perf_counter()
         results = finder.find_formulae(
-            mass=300.0,
-            charge=1,
-            error_ppm=5.0,
+            300.0, '[M]+',
+            ppm=5.0,
             max_counts='C50H80N10O20P5S3',
         )
         elapsed_ms = (time.perf_counter() - start) * 1000
@@ -297,9 +283,8 @@ class TestPerformance:
     def test_500da_fragment_search_under_500ms(self, finder):
         start = time.perf_counter()
         results = finder.find_formulae(
-            mass=500.0,
-            charge=1,
-            error_ppm=5.0,
+            500.0, '[M]+',
+            ppm=5.0,
             max_counts='C50H80N10O20P5S3',
         )
         elapsed_ms = (time.perf_counter() - start) * 1000
@@ -310,34 +295,31 @@ class TestPerformance:
 
 
 # ---------------------------------------------------------------------------
-# find_chnops convenience function
+# find_formulae convenience function
 # ---------------------------------------------------------------------------
 
 class TestFindChnopsWithStringConstraints:
     """Verify the convenience function also accepts string constraints."""
 
-    def test_find_chnops_with_max_counts_string(self):
-        results = find_chnops(
-            mass=189.09133,
-            charge=1,
-            error_ppm=5.0,
+    def test_find_formulae_with_max_counts_string(self):
+        results = find_formulae(
+            189.09133, '[M]+',
+            ppm=5.0,
             max_counts='C31H37N2O11',
             check_octet=True,
             filter_rdbe=(0, 20),
         )
         assert isinstance(results, FormulaSearchResults)
         assert len(results) == 1
-        assert results[0].formula.formula == Formula('[C12H13O2]+').formula
+        assert results[0].ion_formula == Formula('[C12H13O2]+')
 
-    def test_find_chnops_with_min_counts_string(self):
-        results = find_chnops(
-            mass=150.0,
-            error_ppm=10.0,
+    def test_find_formulae_with_min_counts_string(self):
+        results = find_formulae(
+            150.0,
+            ppm=10.0,
             min_counts='C5',
         )
         assert len(results) > 0
         for result in results:
-            composition = {
-                k: v.count for k, v in result.formula.composition().items()
-            }
+            composition = result.formula.counts
             assert composition.get('C', 0) >= 5

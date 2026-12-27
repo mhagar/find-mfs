@@ -1,4 +1,6 @@
-"""Halogen (Cl/Br) detection from isotope envelope intensity patterns."""
+"""
+Halogen (Cl/Br) detection from isotope envelope intensity patterns
+"""
 from __future__ import annotations
 
 import numpy as np
@@ -6,63 +8,95 @@ from numpy.typing import NDArray
 
 from .envelopes import SpectrumArray, ISOTOPE_SPACING
 
+# M+2 mass offsets of the heavy halogen isotopes: 37Cl/35Cl and 81Br/79Br
+# The M+2 search is centred between them.
+# Note: 2 * ISOTOPE_SPACING (2.0067 Da, the 13C2 position) is bad,
+#   sits ~10 mDa away from both.
+CL_M2_OFFSET = 1.99705
+BR_M2_OFFSET = 1.99795
+HALOGEN_M2_OFFSET = (CL_M2_OFFSET + BR_M2_OFFSET) / 2
 
-def detect_halogen_envelopes(
-    spec_arr: SpectrumArray,
-    envelope_labels: NDArray[np.intp],
-    spacing: float = ISOTOPE_SPACING,
-    tol: float = 0.01,
-    m2_m0_threshold: float = 0.32,
-) -> NDArray[np.bool_]:
+# One Cl gives M2/M0 ~ 0.32 on top of the non-halogen M+2
+# One Br ~ 0.97.
+# Sulfur is the main non-halogen source of excess M+2 (34S: ~0.045 per S),
+# so 0.2 leaves room for ~S4 before a false positive
+DEFAULT_MIN_M2_EXCESS = 0.2
+
+
+def expected_nonhalogen_m2(
+        m1_m0: float
+) -> float:
     """
-    Detect Cl/Br zig-zag pattern in isotope envelopes.
+    Upper estimate of M2/M0 for a halogen-free ion, given its observed M1/M0.
 
-    Halogens with significant M+2 isotopes (Cl-37, Br-81) produce a
-    characteristic pattern where M2 intensity is elevated relative to M1.
-    For a single Cl atom, M2/M0 ~ 0.33; for Br, M2/M0 ~ 0.97.
+    Treating M+1 as coming from n independent heavy-isotope sites (mostly 13C),
+    the binomial M2/M0 is (M1/M0)^2 * (n-1)/(2n), which is always below
+    (M1/M0)^2 / 2.
 
-    Detection criteria per envelope:
-    - At least 3 peaks (need M0, M1, M2)
-    - M2/M0 > m2_m0_threshold
-    - M2 > M1 (the zig-zag)
-
-    Returns bool array of shape (n_envelopes,). True = halogenated.
+    Using the bound keeps large carbon-rich ions from looking halogenated.
+    18O/34S M+2 is not predicted from M+1; it is what `min_m2_excess` leaves room for.
     """
-    n_envelopes = int(envelope_labels.max()) + 1 if len(envelope_labels) > 0 else 0
-    flags = np.zeros(n_envelopes, dtype=bool)
+    return m1_m0 ** 2 / 2
 
-    for eid in range(n_envelopes):
-        peaks = spec_arr[envelope_labels == eid]
-        if len(peaks) < 3:
-            continue
 
-        # Sort by m/z, M0 is the monoisotopic (lowest)
-        order = np.argsort(peaks['mz'])
-        mzs = peaks['mz'][order]
-        intsys = peaks['intsy'][order]
+def envelope_is_halogen(
+        envelope: SpectrumArray | NDArray,
+        charge: int = 1,
+        tol: float = 0.02,
+        ppm: float = 0.0,
+        min_m2_excess: float = DEFAULT_MIN_M2_EXCESS,
+) -> bool:
+    """
+    Given an isotope envelope as an array, returns True if its
+     M+2 is too tall to be explained without Cl/Br.
 
-        m0_mz = mzs[0]
-        m0_intsy = intsys[0]
+    The lowest-m/z peak is taken as M0, so the envelope must not contain
+    anything below the monoisotopic peak.
 
-        # Find M1 and M2 by spacing from M0
-        m1_mask = np.abs(mzs - (m0_mz + spacing)) <= tol
-        m2_mask = np.abs(mzs - (m0_mz + 2 * spacing)) <= tol
+    Detection criteria:
+    - An M+2 peak near the Cl/Br offset (M0 + ~1.9975/z)
+    - M2/M0 must exceed the non-halogen M+2 predicted from M1/M0
+        (see `expected_nonhalogen_m2`) by more than `min_m2_excess`
 
-        if not np.any(m1_mask) or not np.any(m2_mask):
-            continue
+    M+1 may legitimately be absent (i.e. per-brominated ions, weak signal)
+    so a missing M+1 counts as zero.
 
-        m1_intsy = intsys[m1_mask][0]
-        m2_intsy = intsys[m2_mask][0]
+    Peaks within the tolerance of M+1 / M+2 are summed,
+     so an M+2 resolved into 37Cl and 13C2 fine structure is handled.
 
-        if m0_intsy <= 0:
-            continue
+    Args:
+        envelope: Peaks of one isotope envelope.
+        charge: Charge state; isotope offsets are divided by it.
+        tol: Minimum m/z tolerance (Da) for locating M+1 / M+2.
+        ppm: Mass accuracy of the data. Widens the tolerance to 3 sigma of the
+            error on an M0-M2 difference, when that exceeds `tol`.
+        min_m2_excess: How far M2/M0 must exceed the non-halogen prediction.
+    """
+    envelope = np.asarray(envelope)
+    if len(envelope) < 2:
+        return False
 
-        m2_mz = mzs[m2_mask][0]
-        # Mass defect trick TODO its hacky
-        if abs(m0_mz - m2_mz) > 2.0:
-            continue
+    mzs = envelope['mz']
+    intsys = envelope['intsy']
 
-        if (m2_intsy / m0_intsy) > m2_m0_threshold and m2_intsy > m1_intsy:
-            flags[eid] = True
+    # M0 is the monoisotopic (lowest-m/z) peak
+    m0 = int(np.argmin(mzs))
+    m0_mz = float(mzs[m0])
+    m0_intsy = float(intsys[m0])
+    if m0_intsy <= 0:
+        return False
 
-    return flags
+    z = abs(charge) or 1
+    window = max(tol, 3 * np.sqrt(2) * ppm * 1e-6 * m0_mz)
+
+    m1_mask = np.abs(mzs - (m0_mz + ISOTOPE_SPACING / z)) <= window
+    m2_mask = np.abs(mzs - (m0_mz + HALOGEN_M2_OFFSET / z)) <= window
+
+    # M+2 is the halogen signature and is required.
+    if not np.any(m2_mask):
+        return False
+
+    m1_m0 = float(intsys[m1_mask].sum()) / m0_intsy
+    m2_m0 = float(intsys[m2_mask].sum()) / m0_intsy
+
+    return m2_m0 - expected_nonhalogen_m2(m1_m0) > min_m2_excess
