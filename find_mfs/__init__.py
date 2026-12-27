@@ -16,8 +16,8 @@ from .core import (
     Formula, Ion, FormulaFinder, get_finder, FormulaCandidate, FormulaSearchResults,
 )
 from .annotate import (
-    annotate, AnnotateCtx, Annotation, DEFAULT_IONS, DEFAULT_MAX_COUNTS,
-    resolve_search_bounds,
+    annotate, AnnotateCtx, Annotation, find_formulae,
+    DEFAULT_IONS, DEFAULT_MAX_COUNTS, resolve_search_bounds,
 )
 
 # Isotope envelope simulation
@@ -35,22 +35,6 @@ from .scoring import FormulaScorer
 from .utils.filtering import passes_octet_rule, get_rdbe
 
 
-def find_chnops(
-    mz: float,
-    ion: Ion | str = '[M]',
-    **kwargs,
-) -> FormulaSearchResults:
-    """
-    Find CHNOPS formulae for an m/z: shorthand for
-    `get_finder('CHNOPS').find_formulae(mz, ion, **kwargs)`.
-
-    Example:
-        >>> find_chnops(613.2391, '[M+H]+', ppm=5, check_octet=True,
-        ...             filter_rdbe=(0, 20), max_counts='C*H*N*O*P0S2')
-    """
-    return get_finder('CHNOPS').find_formulae(mz, ion, **kwargs)
-
-
 __all__ = [
     # Core types
     "Formula",
@@ -59,10 +43,10 @@ __all__ = [
     "get_finder",
     "FormulaCandidate",
     "FormulaSearchResults",
-    "find_chnops",
 
-    # Annotation
+    # Entry points
     "annotate",
+    "find_formulae",
     "AnnotateCtx",
     "Annotation",
     "DEFAULT_IONS",

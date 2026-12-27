@@ -1,6 +1,6 @@
 """
 Tests for using formula strings as min_counts/max_counts constraints
-in FormulaFinder.find_formulae() and find_chnops().
+in FormulaFinder.find_formulae() and find_formulae().
 
 This covers the MS/MS fragment searching use case where a parent ion
 formula is given as max_counts so that fragment candidates are
@@ -12,7 +12,7 @@ import pytest
 from find_mfs import Formula
 
 import find_mfs
-from find_mfs import FormulaFinder, FormulaSearchResults, find_chnops
+from find_mfs import FormulaFinder, FormulaSearchResults, find_formulae
 from find_mfs.utils.formulae import to_bounds_dict
 
 
@@ -295,14 +295,14 @@ class TestPerformance:
 
 
 # ---------------------------------------------------------------------------
-# find_chnops convenience function
+# find_formulae convenience function
 # ---------------------------------------------------------------------------
 
 class TestFindChnopsWithStringConstraints:
     """Verify the convenience function also accepts string constraints."""
 
-    def test_find_chnops_with_max_counts_string(self):
-        results = find_chnops(
+    def test_find_formulae_with_max_counts_string(self):
+        results = find_formulae(
             189.09133, '[M]+',
             ppm=5.0,
             max_counts='C31H37N2O11',
@@ -313,8 +313,8 @@ class TestFindChnopsWithStringConstraints:
         assert len(results) == 1
         assert results[0].ion_formula == Formula('[C12H13O2]+')
 
-    def test_find_chnops_with_min_counts_string(self):
-        results = find_chnops(
+    def test_find_formulae_with_min_counts_string(self):
+        results = find_formulae(
             150.0,
             ppm=10.0,
             min_counts='C5',

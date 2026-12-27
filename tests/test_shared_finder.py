@@ -1,6 +1,6 @@
 """Tests for the shared FormulaFinder cache (find_mfs.get_finder).
 
-There used to be three independent finder caches (find_chnops', the MS2
+There used to be three independent finder caches (find_formulae', the MS2
 assignment stage's, and mist-cf's decomp stage's). They are now one, so the
 properties that make sharing safe are worth pinning:
 
@@ -53,16 +53,16 @@ def test_cached_lookup_is_cheap():
     assert per_call_us < 20, f"{per_call_us:.1f} us/call -- element parsing not cached?"
 
 
-def test_find_chnops_uses_the_shared_finder():
-    """find_chnops must not keep a finder of its own alongside the cache."""
-    from find_mfs import find_chnops
+def test_find_formulae_uses_the_shared_finder():
+    """find_formulae must not keep a finder of its own alongside the cache."""
+    from find_mfs import find_formulae
 
     get_finder.cache_clear()
-    find_chnops(180.0634, ppm=5.0)
+    find_formulae(180.0634, ppm=5.0)
 
     assert get_finder.cache_info().currsize == 1
     # A second query must reuse the cached entry rather than adding one.
-    find_chnops(200.0470, ppm=5.0)
+    find_formulae(200.0470, ppm=5.0)
     assert get_finder.cache_info().currsize == 1
 
 

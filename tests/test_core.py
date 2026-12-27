@@ -201,47 +201,51 @@ class TestFinderConstruction:
         assert list(errors) == sorted(errors)
 
 
-class TestFindCHNOPSConvenience:
+class TestFindFormulae:
     def setup_method(self):
         find_mfs.get_finder.cache_clear()
 
     def test_basic_functionality(self):
         mz = Ion('[M+H]+').mz(GLUCOSE.monoisotopic_mass)
-        results = find_mfs.find_chnops(mz, '[M+H]+', ppm=5.0)
+        results = find_mfs.find_formulae(mz, '[M+H]+', ppm=5.0)
         assert results.contains_formula(GLUCOSE) is not None
 
     def test_finder_is_cached_and_reused(self):
-        find_mfs.find_chnops(180.063, ppm=5.0)
+        find_mfs.find_formulae(180.063, ppm=5.0)
         assert find_mfs.get_finder.cache_info().currsize == 1
         finder1 = find_mfs.get_finder('CHNOPS')
 
-        find_mfs.find_chnops(200.047, ppm=5.0)
+        find_mfs.find_formulae(200.047, ppm=5.0)
         assert find_mfs.get_finder.cache_info().currsize == 1
         assert finder1 is find_mfs.get_finder('CHNOPS')
 
     def test_with_rdbe_filter(self):
-        results = find_mfs.find_chnops(
+        results = find_mfs.find_formulae(
             Formula('C6H6').monoisotopic_mass, ppm=100.0, filter_rdbe=(2, 10),
         )
         assert len(results) > 0
         assert np.all((results.rdbe >= 2) & (results.rdbe <= 10))
 
     def test_with_octet_check(self):
-        results = find_mfs.find_chnops(
+        results = find_mfs.find_formulae(
             Formula('[C6H7O]+').monoisotopic_mass, '[M]+', ppm=100.0, check_octet=True,
         )
         assert len(results) > 0
         assert all(passes_octet_rule(c.ion_formula) for c in results)
 
     def test_with_element_constraints(self):
-        as_dict = find_mfs.find_chnops(
-            100.0, ppm=100.0,
+        mass = Formula('C6H12N2').monoisotopic_mass
+        as_dict = find_mfs.find_formulae(
+            mass, ppm=100.0,
             min_counts={'C': 5},
-            max_counts={'C': 10, 'H': 20, 'S': 0, 'P': 0},
+            max_counts={'C': 10, 'H': 20, 'N': float('inf'), 'S': 0, 'P': 0},
         )
-        as_str = find_mfs.find_chnops(
-            100.0, ppm=100.0, min_counts='C5', max_counts='C10H20N*S0P0',
+        as_str = find_mfs.find_formulae(
+            mass, ppm=100.0, min_counts='C5', max_counts='C10H20N*S0P0',
         )
+        assert as_dict.symbols == as_str.symbols == ['H', 'C', 'N']
+        np.testing.assert_array_equal(as_dict.counts, as_str.counts)
+        assert as_str.contains_formula('C6H12N2') is not None
         for results in [as_dict, as_str]:
             for c in results:
                 counts = c.formula.counts
@@ -251,7 +255,7 @@ class TestFindCHNOPSConvenience:
 
     def test_with_adduct(self):
         mz = Formula('[C6H12O6Na]+').monoisotopic_mass
-        results = find_mfs.find_chnops(mz, '[M+Na]+', ppm=5.0)
+        results = find_mfs.find_formulae(mz, '[M+Na]+', ppm=5.0)
         assert len(results) > 0
         assert all(c.ion == Ion('[M+Na]+') for c in results)
         hit = results.contains_formula(GLUCOSE)
@@ -259,8 +263,15 @@ class TestFindCHNOPSConvenience:
         assert hit.ion_formula == Formula('[C6H12O6Na]+')
         assert hit.formula.monoisotopic_mass == pytest.approx(GLUCOSE.monoisotopic_mass)
 
+    def test_max_counts_defines_the_element_set(self):
+        mz = Ion('[M+H]+').mz(Formula('C12H15Cl2NO5S').monoisotopic_mass)
+        assert find_mfs.find_formulae(mz, '[M+H]+').contains_formula('C12H15Cl2NO5S') is None
+        hits = find_mfs.find_formulae(mz, '[M+H]+', max_counts='C*H*N*O*S*Cl*')
+        assert hits.contains_formula('C12H15Cl2NO5S') is not None
+        assert 'P' not in hits.symbols
+
     def test_error_tolerance_da(self):
-        results = find_mfs.find_chnops(
+        results = find_mfs.find_formulae(
             Formula('C10H22O5').monoisotopic_mass, ppm=0, da=0.01,
         )
         assert results.contains_formula('C10H22O5') is not None

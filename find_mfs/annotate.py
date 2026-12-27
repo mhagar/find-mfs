@@ -9,6 +9,8 @@
 
 then score (chemical prior + mass + isotope + MS2) and rank.
 
+`find_formulae()` is the mass-only entry point: candidates for one m/z.
+
 Every parameter is passed per call. `annotate()` bundles them into an
 `AnnotateCtx` that the internal stages share and that is returned on the
 `Annotation`, so a result always records exactly what produced it.
@@ -102,6 +104,45 @@ def resolve_search_bounds(
         ''.join(elements),
         {x: max_d[x] for x in elements},
         {x: min_d.get(x, 0) for x in elements},
+    )
+
+
+def find_formulae(
+    mz: float,
+    ion: Ion | str = '[M]',
+    *,
+    max_counts: str | dict = DEFAULT_MAX_COUNTS,
+    min_counts: str | dict | None = None,
+    ppm: float = 5.0,
+    da: float = 0.0,
+    filter_rdbe: tuple[float, float] | None = None,
+    check_octet: bool = False,
+    max_results: int = 500_000,
+) -> FormulaSearchResults:
+    """
+    Candidate formulae for one m/z, sorted by |ppm error|. For a whole spectrum
+    (ion resolution, isotope/MS2 scoring, ranking) use `annotate()`.
+
+    Args:
+        mz: Observed m/z (a neutral mass when `ion` is '[M]').
+        ion: The ion species, e.g. '[M+H]+', '[M-H]-'. Candidates are the
+            neutral M; `candidate.ion_formula` is the ion.
+        max_counts: Upper element bounds, string ("C*H*N*O*P0S2") or dict. Also
+            defines the element set (every element with a count > 0).
+        min_counts: Lower element bounds, same format.
+        ppm / da: Mass tolerance; the wider window is used.
+        filter_rdbe: Keep only (min, max) RDBE.
+        check_octet: Keep only candidates whose ion is even-electron.
+        max_results: Cap on raw decompositions.
+
+    Example:
+        >>> find_formulae(613.2391, '[M+H]+', ppm=5, check_octet=True,
+        ...               max_counts='C*H*N*O*P0S2')
+    """
+    elements, max_b, min_b = resolve_search_bounds(max_counts, min_counts, None, False)
+    return get_finder(elements).find_formulae(
+        mz, ion, ppm=ppm, da=da, max_counts=max_b, min_counts=min_b,
+        filter_rdbe=filter_rdbe, check_octet=check_octet, max_results=max_results,
     )
 
 

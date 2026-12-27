@@ -26,10 +26,11 @@ $$
 Reading it as a Bayesian posterior, $\mathrm{chem}$ is $\log P(F)$ (a **prior** over
 composition) and the other three are $\log P(\text{data}\mid F)$ (the **likelihood** of
 the observed spectrum). The weights $w_\bullet$ default to $1$ and exist for ablation
-/ calibration. Each data term is **omitted (contributes $0$), not scored as a bad
-match**, when its evidence is missing: $\mathrm{iso}$ when no observed envelope is
-supplied (or M0 is absent), and $\mathrm{ms2}$ when no MS2 spectrum is given (or no
-reranker is attached).
+/ calibration. A data term is **omitted (contributes $0$)** when its evidence is
+missing: $\mathrm{iso}$ when no MS1 is given, $\mathrm{ms2}$ when no MS2 spectrum is
+given or the scorer has no MS2 model. When MS1 *is* given but cannot speak to a
+candidate (its tallest predicted isotope peak is not observed), $\mathrm{iso}$ is the
+floor value instead (§4).
 
 Two of the four terms come with caveats worth stating up front, since they break the
 clean "sum of independent per-candidate scores" picture:
@@ -53,7 +54,8 @@ chemically implausible formulae.** Sections 2–3 make that precise.
 ### 2.1 Composition features
 
 A formula is reduced to an 11-dimensional feature vector $\mathbf{x}$ built from its
-element counts (carbon count $C$ required; carbon-free formulae are scored $0$):
+element counts. Formulae without carbon (no ratios) or with an element of unknown
+valence (no RDBE) get the floor $\ell_{\min}$ instead:
 
 $$
 \mathbf{x} = \Big(
@@ -65,10 +67,18 @@ n_\text{het}
 $$
 
 where $n_\text{het}$ is the number of distinct heteroatom **types** present, and the
-ring-plus-double-bond equivalent is
+ring-plus-double-bond equivalent is the same one used for filtering
+(`utils.filtering.get_rdbe`):
 
 $$
-\mathrm{RDBE} = 1 + C - \tfrac{H}{2} + \tfrac{N + P}{2}
+\mathrm{RDBE} = 1 + \tfrac12 \sum_i n_i\,(b_i - 2),
+$$
+
+with $n_i$ atoms of valence $b_i$ (C 4, N 3, O/S 2, P 5, H and halogens 1). For CHNOPS
+plus halogens that is
+
+$$
+\mathrm{RDBE} = 1 + C - \tfrac{H}{2} + \tfrac{N}{2} + \tfrac{3P}{2}
 - \tfrac{F+\mathrm{Cl}+\mathrm{Br}+\mathrm{I}}{2}.
 $$
 
@@ -105,7 +115,7 @@ natural-products database.
 > **Why not one global model?** A single density would place halogenated formulae far
 > out in its low-probability tail, so any single plausibility threshold would penalize
 > them just for being halogenated. Fitting per class, and thresholding per class,
-> removes that bias. Empirically the two class floors differ by ~16 nats.
+> removes that bias. Empirically the two class floors differ by ~15 nats.
 
 ### 2.3 From density to a one-sided gate
 
@@ -192,65 +202,79 @@ are punished harder.
 
 ## 4. The isotope-envelope likelihood
 
-This is a SIRIUS-style match (Böcker et al. 2013) between the candidate's **simulated**
-ion envelope and the raw MS1 scan.
+A SIRIUS-style match (Böcker et al. 2009) between the candidate ion's **simulated**
+envelope and the observed MS1 peaks, combined into a single envelope-level p-value.
 
 ### 4.1 Simulate and match
 
-1. Simulate the ion's isotope envelope with IsoSpecPy → predicted peaks
-   $\{(\hat m_i,\, \hat p_i)\}$ (m/z, relative intensity), pruned below `iso_min_rel`.
-2. For each predicted peak, take the **tallest observed** peak within $\pm$`iso_mz_match_da`
-   in the scan → $(m_i, o_i)$, or $o_i = 0$ if none.
-3. Let peak $0$ be the monoisotopic (lowest-m/z) peak. **If M0 is absent from the scan,
-   return "unusable" ($\mathrm{iso}=\varnothing$)** — the MS1 can't speak to this
-   candidate — and the term is omitted from the posterior.
-4. Sum-normalize both envelopes: $p_i = \hat p_i / \sum_j \hat p_j$ (predicted),
-   $f_i = o_i / \sum_j o_j$ (observed).
+1. Simulate the ion's isotope envelope with IsoSpecPy (down to 0.1% relative
+   intensity, merging peaks closer than 0.05 Da), then keep predicted peaks at or
+   above `iso_min_rel` → $\{(\hat m_i,\, \hat p_i)\}$.
+2. For each predicted peak, take the **tallest observed** peak within
+   $\pm$`iso_mz_match_da` → $(m_i, o_i)$, or $o_i = 0$ if none.
+3. The **reference** peak $r$ is the tallest *predicted* peak. For M0-dominated
+   envelopes that is M0; for heavily halogenated ions (e.g. Br4) it is not, and a weak,
+   noisy M0 would contaminate every ratio. **If the reference is not observed, the
+   envelope is unusable and $\mathrm{iso}$ is the floor ($-25$).**
+4. Normalize both envelopes to the reference: $p_i = \hat p_i / \hat p_r$,
+   $f_i = o_i / o_r$.
+5. **Detection floor.** A predicted peak that is absent *and* weaker than the weakest
+   peak actually observed is skipped: it is below the demonstrated detection limit, not
+   evidence against the formula. A predicted peak that should have been visible but is
+   missing is still penalized.
 
-### 4.2 Tail-probability per-peak likelihood
+### 4.2 Per-term tail probabilities
 
-Each peak match is scored not by a Gaussian density but by a **two-sided tail
-probability** — the chance of a deviation at least this large under a Gaussian — which
-is more forgiving of outliers:
+Each comparison is scored not by a Gaussian density but by a **two-sided tail
+probability**, the chance of a deviation at least this large under a Gaussian:
 
 $$
 \ell(\delta, \sigma) = \log \operatorname{erfc}\!\left(\frac{|\delta|}{\sqrt{2}\,\sigma}\right),
 $$
 
-floored per peak at $-25$. (For a standard normal $Z$, $\operatorname{erfc}(|\delta| / \sqrt2\sigma)=P(|Z|\ge |\delta|/\sigma)$.)
+floored at $-25$. Two kinds of term, for every scored peak except the reference:
 
-The total isotope log-likelihood sums two contributions over the peaks.
-
-**Intensity term** (all peaks, including M0). Compares observed vs predicted relative
-intensity in log-space:
+**Intensity**, in log-ratio space:
 
 $$
-\mathrm{iso}_\text{int} = \sum_i \ell\!\left(\log \tfrac{f_i}{p_i},\ \sigma^\text{int}_i\right),
+\ell\!\left(\log \tfrac{f_i}{p_i},\ \sigma^\text{int}_i\right),
 \qquad
 \sigma^\text{int}_i = \tfrac13 \log\!\big(1 + \beta(f_i)\big).
 $$
 
-A predicted-but-absent peak has $f_i \approx 0$, giving a large negative log-ratio → a
+A predicted-but-absent peak has $f_i \approx 0$, giving a large negative log-ratio and a
 floored penalty (correct: the candidate predicts a peak that isn't there).
 
-**Mass term** (non-M0 peaks only). Scored in **M0-anchored difference space** — the
-spacing between isotopologue peaks is measured far more accurately than absolute m/z:
+**Mass**, for matched peaks only, in reference-anchored difference space (isotope
+spacings are measured far more accurately than absolute m/z):
 
 $$
-\mathrm{iso}_\text{mass} = \sum_{i\neq 0} \ell\!\Big(
-\underbrace{(m_i - m_0) - (\hat m_i - \hat m_0)}_{\text{spacing error}},\ \sigma^\text{mass}_i \Big),
+\ell\!\Big(
+\underbrace{(m_i - m_r) - (\hat m_i - \hat m_r)}_{\text{spacing error}},\ \sigma^\text{mass}_i \Big),
 \qquad
 \sigma^\text{mass}_i = \frac{\text{ppm}\cdot 10^{-6}\, \hat m_i}{3}\,\alpha(f_i).
 $$
 
-M0's **absolute** mass error is deliberately excluded here — it's already the job of
-the $\mathrm{mass}(F)$ term (§3), so the calibration offset is never penalized twice.
+The reference itself is not scored: its intensity ratio is 1 by construction, and its
+absolute mass error is the job of $\mathrm{mass}(F)$ (§3), so a calibration offset is
+never penalized twice.
+
+### 4.3 Fisher combination
+
+Under the correct formula each term's p-value is roughly $U(0,1)$, so with $k$ scored
+terms $\ell_1 \dots \ell_k$, $X = -2\sum_j \ell_j \sim \chi^2_{2k}$ (Fisher's method):
 
 $$
-\mathrm{iso}(F) = \mathrm{iso}_\text{int} + \mathrm{iso}_\text{mass}.
+\mathrm{iso}(F) = \log P\big(\chi^2_{2k} \ge X\big),
 $$
 
-### 4.3 Intensity-dependent widths
+floored at $-25$; $\mathrm{iso}=0$ if only the reference was scored. A good fit scores
+about $-1$ whatever the envelope's size, whereas a plain sum of the $\ell_j$ drifts by
+about $-1$ per term and lets rich envelopes (Br4) swamp every other term. The flip
+side: with generous sigmas, every decent fit gets $p \approx 1$ and the term goes flat,
+which is why the sigmas below need calibrating.
+
+### 4.4 Intensity-dependent widths
 
 Accurate peak-picking is harder at low intensity, so both sigmas are inflated for weak
 peaks via piecewise-linear multipliers $\alpha(f), \beta(f)$ anchored at
@@ -262,28 +286,41 @@ $$
 \beta:\ (1.0, 0.08),\ (0.2, 0.30),\ (0.02, 1.00),
 $$
 
-interpolated and clamped at the ends. The `ppm` input is treated as a $\approx 3\sigma$
-bound (hence the $/3$). These curves are the natural thing to calibrate per instrument.
-
-> **Note on scale.** $\mathrm{iso}$ is a **sum over peaks**, so its magnitude grows with
-> envelope richness / molecular size. When comparing candidates of very different sizes,
-> this makes its effective weight drift — worth keeping in mind if you turn the posterior
-> into a normalized probability.
+interpolated and clamped at the ends. The `ppm` input (`iso_ppm`) is treated as a
+$\approx 3\sigma$ bound (hence the $/3$). These curves are hand-set and are the natural
+thing to calibrate per instrument.
 
 ---
 
 ## 5. Combining and ranking
 
-Per candidate the scorer attaches four scalars — `chem_logprior`, `mass_loglik`,
-`iso_loglik` (or `None`), and `log_posterior` — then ranks by `log_posterior`
-descending:
+`FormulaScorer.score()` fills columns of `results.scores` (NaN = not computed):
+`chem_logprior`, `mass_loglik`, `iso_loglik`, `log_posterior`, and `ms2_logit` when an
+MS2 spectrum is given:
 
 $$
-\log \mathrm{post}(F) =
+\texttt{log\_posterior} =
 w_\text{chem}\,\mathrm{chem}(\mathbf{x})
 + w_\text{mass}\,\mathrm{mass}(F)
-+ \big[\,\mathrm{iso}(F)\neq\varnothing\,\big]\, w_\text{iso}\,\mathrm{iso}(F).
++ w_\text{iso}\,\mathrm{iso}(F).
 $$
+
+The expensive terms run as a **cascade**. Isotope envelopes are simulated only for the
+top `iso_top_n` candidates by $\mathrm{chem}+\mathrm{mass}$; the rest get the lowest
+simulated value. The MS2 model runs only on the top `ms2_top_n` by the posterior so
+far; the rest get the lowest MS2 value in the set, so being skipped is never rewarded.
+
+Ranking (`sort_by_posterior`, which `annotate()` applies) adds the set-normalized MS2
+term at the last moment, so it is always normalized over the candidates actually
+present:
+
+$$
+\log \mathrm{post}(F) = \texttt{log\_posterior}(F)
++ w_\text{MS2}\,\log \operatorname{softmax}_F\!\big(\texttt{ms2\_logit}/T\big).
+$$
+
+Only $w_\text{MS2}/T$ affects the order; $T=1$ is the one setting where the MS2 term is
+a calibrated log-probability.
 
 Because ranking depends only on **differences** between candidates, any per-query
 additive constant in a term is invisible; what matters is each term's spread and its
@@ -291,13 +328,19 @@ weight. The gate (§2.3) is what stops the prior's spread from swamping the data
 
 ### Knob reference
 
+All of these are arguments of `annotate()` (and of `FormulaScorer.score()`, except
+the two MS2 ranking knobs, which belong to `sort_by_posterior`).
+
 | parameter | term | effect |
 |-----------|------|--------|
 | `mass_sigma_ppm` | mass | instrument mass accuracy; smaller ⇒ mass error punished harder |
 | `iso_ppm`, `iso_mz_match_da`, `iso_min_rel` | isotope | matching tolerances & pruning |
+| `iso_top_n`, `ms2_top_n` | isotope, MS2 | cascade cut-offs (None = score every candidate) |
+| `ms2_frag_ppm`, `ms2_batch_size`, `instrument` | MS2 | passed to the MS2 model |
 | `chem_strength` | prior | penalty slope below the floor |
 | `chem_softness` | prior | gate → density-reward interpolation (in class-$\sigma$ units); $0$ = hard gate |
-| `w_chem`, `w_mass`, `w_iso` | all | per-term weights (default $1$) |
+| `chem_weight`, `mass_weight`, `iso_weight` | all | per-term weights (default $1$) |
+| `ms2_weight`, `ms2_temperature` | MS2 | MS2 weight and softmax temperature at ranking |
 
 ---
 
@@ -313,5 +356,6 @@ weight. The gate (§2.3) is what stops the prior's spread from swamping the data
 | $\ell_{\min}=-50$ | log floor |
 | $\Delta_\text{ppm}$ | precursor mass error (ppm) |
 | $\hat m_i, \hat p_i$ | predicted peak m/z, relative intensity |
-| $m_i, f_i$ | matched observed peak m/z, sum-normalized intensity |
+| $m_i, f_i$ | matched observed peak m/z, reference-normalized intensity |
+| $r$ | reference peak (tallest predicted) |
 | $\alpha, \beta$ | intensity-dependent sigma inflators |

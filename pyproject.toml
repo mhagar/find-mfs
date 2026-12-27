@@ -34,7 +34,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8.3.5", "pandas", "matplotlib", "jupyter"]
+dev = ["pytest>=8.3.5", "pandas"]
 test = ["pytest>=8.3.5", "pandas"]
 
 [project.urls]
@@ -61,8 +61,6 @@ exclude = ["docs/"]
 dev = [
     {include-group = "test"},
     "build>=1.2.2.post1",
-    "matplotlib",
-    "jupyter",
     "twine>=6.1.0",
 ]
 test = [
